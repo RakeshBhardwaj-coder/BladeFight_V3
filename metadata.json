@@ -1,0 +1,6 @@
+{
+  "name": "BladeFight",
+  "description": "Arcade 2D blade-orbiting survival arena game with drift physics, weapon upgrades, bosses, forge zones, and custom character skins.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

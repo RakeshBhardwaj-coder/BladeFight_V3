@@ -1,0 +1,1225 @@
+package com.example.engine
+
+import com.example.model.*
+import com.example.multiplayer.BtGamePacket
+import kotlin.math.*
+import kotlin.random.Random
+
+data class SimEvents(
+    val sounds: MutableList<String> = mutableListOf(),
+    val banners: MutableList<String> = mutableListOf(),
+    val killFeed: MutableList<KillFeedEntry> = mutableListOf(),
+    var killConfirm: KillConfirmBanner? = null,
+    var killerSpotlight: KillerSpotlight? = null,
+    var matchSummary: MatchSummary? = null,
+    var respawnRequested: Boolean = false
+)
+
+/**
+ * Zero-GC, locked-60-FPS 2D top-down Sword.io / Worms Zone-style arena engine.
+ *
+ * Key architecture:
+ * - Pre-warmed fixed Object Pools for ground pickups (swords + coins), sparks, and floating labels.
+ * - Intrusive flat-array SpatialGrid for O(1) pickup collection & magnetic pull.
+ * - Strict single-ring swords with logarithmic scaling & visual cap (60 rendered, exact count tracked).
+ * - Zero screen shake, zero freeze frames, zero stat levels.
+ */
+class LocalSimulation(
+    val isDemo: Boolean = false,
+    var mapId: String = "default_arena",
+    val maxBots: Int = if (isDemo) 8 else 11,
+    val friendSlots: Int = 0,
+    val friendsOnly: Boolean = false
+) {
+    companion object {
+        const val MAX_PICKUPS = 320
+        const val MAX_SPARKS = 140
+        const val MAX_LABELS = 32
+        const val TARGET_SCATTER_SWORDS = 65
+        const val TARGET_SCATTER_COINS = 75
+        const val NO_RESPAWN_AFTER_SECONDS = 240f
+        const val AUTO_BANK_THRESHOLD = 300
+
+        // Spatial grid covering [-ARENA_RADIUS, +ARENA_RADIUS] with zero allocations
+        private const val GRID_CELL_SIZE = 240f
+        private const val GRID_DIM = 36 // 36 * 240 = 8640 >= 2 * 4200
+        private const val GRID_CELL_COUNT = GRID_DIM * GRID_DIM
+        private const val GRID_HALF_SPAN = (GRID_DIM * GRID_CELL_SIZE) * 0.5f
+    }
+
+    // Active fighter roster
+    val players = ArrayList<SimPlayer>(24)
+
+    // Pre-warmed Object Pools (zero allocation during active gameplay)
+    val pickups = Array(MAX_PICKUPS) { PooledPickup() }
+    val sparks = Array(MAX_SPARKS) { PooledSpark() }
+    val labels = Array(MAX_LABELS) { PooledLabel() }
+    private var pickupCursor = 0
+    private var sparkCursor = 0
+    private var labelCursor = 0
+
+    // Intrusive spatial hash grid heads (IntArray, cleared with fill(-1) each tick)
+    private val gridHeads = IntArray(GRID_CELL_COUNT) { -1 }
+
+    // Reusable buffers to avoid GC in leaderboard / event dispatch
+    private val sortIndices = IntArray(32)
+    private val skinIndexMap: Map<String, Int> = GameCatalog.SWORD_SKINS
+        .mapIndexed { idx, def -> def.id to idx }
+        .toMap()
+
+    // Cached state
+    var localId: String = "local_player"
+    var matchTime: Float = 0f
+    var matchEnded: Boolean = false
+    var firstBloodClaimed: Boolean = false
+    var kingId: String? = null
+    var roomCode: String? = null
+    var btPeerName: String? = null
+    var nextEventSeq: Long = 1L
+    var scatterCounter: Int = 0
+
+    // Live inputs (set by floating virtual joystick / dash button)
+    @Volatile var inputDirX: Float = 0f
+    @Volatile var inputDirY: Float = 0f
+    @Volatile var inputBoosting: Boolean = false
+
+    // One-time "Last chance" in-place revive snapshot
+    var reviveUsedThisMatch: Boolean = false
+    var savedDeathX: Float = 0f
+    var savedDeathY: Float = 0f
+    var savedDeathSwords: Int = 5
+    var savedDeathCoins: Int = 0
+    var savedDeathScore: Int = 0
+    var savedDeathRank: Int = 1
+
+    // Optional Ad-Boosted Restart timers (Magnet, Speed, Zoom)
+    var boostMagnetTimer: Float = 0f
+    var boostSpeedTimer: Float = 0f
+    var boostZoomTimer: Float = 0f
+    var chargesMagnet: Int = 1
+    var chargesSpeed: Int = 1
+    var chargesZoom: Int = 1
+
+    fun activatePowerUp(kind: String): Boolean {
+        return when (kind) {
+            "magnet" -> if (chargesMagnet > 0) {
+                chargesMagnet--
+                boostMagnetTimer = 20f
+                pendingEvents.sounds.add("levelUp")
+                true
+            } else false
+            "speed" -> if (chargesSpeed > 0) {
+                chargesSpeed--
+                boostSpeedTimer = 20f
+                pendingEvents.sounds.add("dash")
+                true
+            } else false
+            "zoom" -> if (chargesZoom > 0) {
+                chargesZoom--
+                boostZoomTimer = 20f
+                pendingEvents.sounds.add("click")
+                true
+            } else false
+            else -> false
+        }
+    }
+
+    val pendingEvents = SimEvents()
+
+    private val botNames = GameCatalog.BOT_NAMES
+    private var botNameCursor = 0
+    private var activeSwordPickups = 0
+    private var activeCoinPickups = 0
+    private var respawnTimerAccum = 0f
+
+    fun skinIndexFor(skinId: String): Int = skinIndexMap[skinId] ?: 0
+    fun skinIdForIndex(idx: Int): String {
+        val list = GameCatalog.SWORD_SKINS
+        return list[idx.coerceIn(0, list.lastIndex)].id
+    }
+
+    fun isRespawnAllowed(): Boolean = isDemo || matchTime < NO_RESPAWN_AFTER_SECONDS
+
+    fun startNewMatch(
+        playerName: String,
+        characterId: String,
+        skinId: String,
+        colorTheme: String,
+        deathMessage: String = "Better luck next time!",
+        roomCode: String? = null,
+        skillLevel: Int = 1
+    ) {
+        players.clear()
+        clearAllPools()
+        this.roomCode = roomCode
+        matchTime = 0f
+        matchEnded = false
+        firstBloodClaimed = false
+        kingId = null
+        botNameCursor = Random.nextInt(botNames.size)
+        activeSwordPickups = 0
+        activeCoinPickups = 0
+        respawnTimerAccum = 0f
+        inputDirX = 0f
+        inputDirY = 0f
+        inputBoosting = false
+        reviveUsedThisMatch = false
+        boostMagnetTimer = 0f
+        boostSpeedTimer = 0f
+        boostZoomTimer = 0f
+        chargesMagnet = 1
+        chargesSpeed = 1
+        chargesZoom = 1
+
+        val safeSkill = skillLevel.coerceIn(1, 20)
+        // Spawn local player with skill-scaled starting swords
+        val local = SimPlayer(
+            id = localId,
+            name = playerName,
+            isLocal = true,
+            isBot = isDemo,
+            characterId = characterId,
+            skinId = skinId,
+            colorTheme = colorTheme,
+            deathMessage = deathMessage,
+            x = 0f,
+            y = 0f,
+            skillLevel = safeSkill,
+            swordCount = BladePhysics.computeStartingSwords(safeSkill),
+            spawnProtectTimer = if (isDemo) 0f else 1.8f
+        )
+        BladePhysics.syncPlayerGeometry(local)
+        players.add(local)
+
+        // Optional friend allies for room play
+        for (f in 0 until friendSlots) {
+            spawnBot(isFriend = true, preferNear = local)
+        }
+        val botsToSpawn = if (friendsOnly) 0 else (maxBots - friendSlots).coerceAtLeast(4)
+        for (i in 0 until botsToSpawn) {
+            spawnBot(isFriend = false, preferNear = null)
+        }
+
+        // Pre-populate arena with loose swords & coins from Object Pool
+        val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
+        val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
+        repeat(targetSwords) { spawnRandomArenaPickup(PooledPickup.KIND_SWORD) }
+        repeat(targetCoins) { spawnRandomArenaPickup(PooledPickup.KIND_COIN) }
+        rebuildSpatialGrid()
+    }
+
+    fun updateDemoLoadout(
+        characterId: String,
+        skinId: String,
+        colorTheme: String,
+        playerName: String? = null
+    ) {
+        val local = findLocalPlayer() ?: return
+        local.characterId = characterId
+        local.skinId = skinId
+        local.colorTheme = colorTheme
+        if (!playerName.isNullOrBlank()) {
+            local.name = playerName
+        }
+    }
+
+    fun setLocalName(name: String) {
+        findLocalPlayer()?.name = name
+    }
+
+    fun setLocalDeathMessage(msg: String) {
+        findLocalPlayer()?.deathMessage = msg
+    }
+
+    fun findLocalPlayer(): SimPlayer? {
+        for (i in 0 until players.size) {
+            val p = players[i]
+            if (p.isLocal) return p
+        }
+        return null
+    }
+
+    fun triggerDash() {
+        val local = findLocalPlayer() ?: return
+        if (BladePhysics.tryActivateDash(local, inputDirX, inputDirY)) {
+            pendingEvents.sounds.add("dash")
+        }
+    }
+
+    fun setSwordCount(player: SimPlayer, count: Int) {
+        player.swordCount = count.coerceAtLeast(0)
+        BladePhysics.syncPlayerGeometry(player)
+    }
+
+    fun addSwords(player: SimPlayer, amount: Int) {
+        if (amount <= 0) return
+        player.swordCount += amount
+        BladePhysics.syncPlayerGeometry(player)
+    }
+
+    fun awardCoins(player: SimPlayer, amount: Int) {
+        if (amount <= 0) return
+        player.coins += amount
+        if (player.coins >= AUTO_BANK_THRESHOLD) {
+            val bankAmt = (player.coins / AUTO_BANK_THRESHOLD) * AUTO_BANK_THRESHOLD
+            player.coins -= bankAmt
+            player.bankedCoins += bankAmt
+        }
+    }
+
+    fun computeCurrentLocalRank(): Int {
+        val local = findLocalPlayer() ?: return players.size.coerceAtLeast(1)
+        var better = 0
+        for (i in 0 until players.size) {
+            val other = players[i]
+            if (other.id == local.id) continue
+            if (other.swordCount > local.swordCount ||
+                (other.swordCount == local.swordCount && other.score > local.score)
+            ) {
+                better++
+            }
+        }
+        return better + 1
+    }
+
+    fun captureReviveSnapshot(victim: SimPlayer) {
+        savedDeathX = victim.x
+        savedDeathY = victim.y
+        savedDeathSwords = victim.swordCount.coerceAtLeast(BladePhysics.computeStartingSwords(victim.skillLevel))
+        savedDeathCoins = victim.coins + victim.bankedCoins
+        savedDeathScore = victim.score
+        savedDeathRank = computeCurrentLocalRank()
+    }
+
+    fun reviveLocalPlayerInPlace() {
+        val local = findLocalPlayer() ?: return
+        reviveUsedThisMatch = true
+        local.alive = true
+        local.deathAnimTimer = 0f
+        local.vx = 0f
+        local.vy = 0f
+        local.x = savedDeathX
+        local.y = savedDeathY
+        local.boostEnergy = 100f
+        local.boosting = false
+        local.dashTimer = 0f
+        local.dashCooldown = 0f
+        local.clashAccum = 0f
+        local.clashCooldown = 0f
+        local.skillRetainCounter = 0
+        local.clashFlashTimer = 0f
+        local.hitFlashTimer = 0f
+        local.spawnProtectTimer = 2.8f
+        setSwordCount(local, savedDeathSwords.coerceAtLeast(BladePhysics.computeStartingSwords(local.skillLevel)))
+        local.score = savedDeathScore
+    }
+
+    fun applyStartBoosts(durationSec: Float = 20f) {
+        boostMagnetTimer = durationSec
+        boostSpeedTimer = durationSec
+        boostZoomTimer = durationSec
+    }
+
+    fun respawnLocalPlayer() {
+        val local = findLocalPlayer() ?: return
+        local.alive = true
+        local.deathAnimTimer = 0f
+        local.vx = 0f
+        local.vy = 0f
+        local.boostEnergy = 100f
+        local.boosting = false
+        local.dashTimer = 0f
+        local.dashCooldown = 0f
+        local.clashAccum = 0f
+        local.clashCooldown = 0f
+        local.skillRetainCounter = 0
+        local.clashFlashTimer = 0f
+        local.hitFlashTimer = 0f
+        local.spawnProtectTimer = 2.0f
+        local.coins = 0
+        setSwordCount(local, BladePhysics.computeStartingSwords(local.skillLevel))
+        val (rx, ry) = findSafeSpawnPosition(local.ringRadius, excludeId = local.id)
+        local.x = rx
+        local.y = ry
+    }
+
+    fun step(rawDt: Float): SimEvents {
+        pendingEvents.sounds.clear()
+        pendingEvents.banners.clear()
+        pendingEvents.killFeed.clear()
+        pendingEvents.killConfirm = null
+        pendingEvents.killerSpotlight = null
+        pendingEvents.matchSummary = null
+        pendingEvents.respawnRequested = false
+
+        if (matchEnded) return pendingEvents
+
+        val dt = rawDt.coerceIn(0.001f, 0.05f)
+        matchTime += dt
+        if (boostMagnetTimer > 0f) boostMagnetTimer = (boostMagnetTimer - dt).coerceAtLeast(0f)
+        if (boostSpeedTimer > 0f) boostSpeedTimer = (boostSpeedTimer - dt).coerceAtLeast(0f)
+        if (boostZoomTimer > 0f) boostZoomTimer = (boostZoomTimer - dt).coerceAtLeast(0f)
+
+        // 1. Update players movement, rotation, boost, death fade & bot respawn
+        val playersCount = players.size
+        val twoPi = (Math.PI * 2.0).toFloat()
+        for (i in 0 until playersCount) {
+            val p = players[i]
+            if (!p.alive) {
+                if (p.deathAnimTimer > 0f) {
+                    p.deathAnimTimer = (p.deathAnimTimer - dt).coerceAtLeast(0f)
+                }
+                val canRespawnBot = p.isBot && (!p.isLocal || isDemo) && !p.isRemotePeer &&
+                    (!friendsOnly || p.isFriend) && isRespawnAllowed()
+                if (canRespawnBot) {
+                    p.aiRespawnTimer -= dt
+                    if (p.aiRespawnTimer <= 0f) {
+                        respawnBot(p)
+                    }
+                }
+                continue
+            }
+
+            if (p.spawnProtectTimer > 0f) p.spawnProtectTimer = (p.spawnProtectTimer - dt).coerceAtLeast(0f)
+            if (p.clashCooldown > 0f) p.clashCooldown = (p.clashCooldown - dt).coerceAtLeast(0f)
+            if (p.clashFlashTimer > 0f) p.clashFlashTimer = (p.clashFlashTimer - dt).coerceAtLeast(0f)
+            if (p.hitFlashTimer > 0f) p.hitFlashTimer = (p.hitFlashTimer - dt).coerceAtLeast(0f)
+            if (p.dashCooldown > 0f) p.dashCooldown = (p.dashCooldown - dt).coerceAtLeast(0f)
+            if (p.dashTimer > 0f) p.dashTimer = (p.dashTimer - dt).coerceAtLeast(0f)
+            if (p.streakTimer > 0f) {
+                p.streakTimer -= dt
+                if (p.streakTimer <= 0f) p.streakKills = 0
+            }
+
+            // Skill-scaled smooth single-ring orbit rotation
+            p.orbitPhase += BladePhysics.computeOrbitSpeed(p.skillLevel) * dt
+            if (p.orbitPhase >= twoPi) p.orbitPhase -= twoPi
+
+            if (p.isRemotePeer) {
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                continue
+            }
+
+            val dirX: Float
+            val dirY: Float
+            val wantBoost: Boolean
+            if (p.isLocal && !isDemo) {
+                dirX = inputDirX
+                dirY = inputDirY
+                wantBoost = inputBoosting
+            } else {
+                val dx = p.aiTargetX - p.x
+                val dy = p.aiTargetY - p.y
+                val d = hypot(dx, dy)
+                if (d > 8f) {
+                    dirX = dx / d
+                    dirY = dy / d
+                } else {
+                    dirX = 0f
+                    dirY = 0f
+                }
+                wantBoost = p.boosting
+            }
+
+            val hasInput = (dirX * dirX + dirY * dirY) > 0.01f
+            val canBoost = wantBoost && hasInput && p.boostEnergy > 1f
+            if (canBoost) {
+                p.boosting = true
+                p.boostEnergy = (p.boostEnergy - BladePhysics.BOOST_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
+            } else {
+                p.boosting = false
+                p.boostEnergy = (p.boostEnergy + BladePhysics.BOOST_REGEN_PER_SEC * dt).coerceAtMost(100f)
+            }
+
+            val speedBoostMult = if (p.isLocal && !isDemo && boostSpeedTimer > 0f) 1.28f else 1f
+            val baseSpd = BladePhysics.computeMoveSpeed(p.skillLevel) * speedBoostMult
+            val speed = when {
+                p.dashTimer > 0f -> baseSpd * BladePhysics.computeDashSpeedMult(p.skillLevel)
+                p.boosting -> baseSpd * BladePhysics.BOOST_SPEED_MULT
+                else -> baseSpd
+            }
+
+            if (p.dashTimer > 0f) {
+                p.vx = p.dashDirX * speed
+                p.vy = p.dashDirY * speed
+            } else {
+                val (nvx, nvy) = BladePhysics.stepVelocity(p.vx, p.vy, dirX, dirY, speed, hasInput, dt)
+                p.vx = nvx
+                p.vy = nvy
+            }
+
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+
+            if (p.vx * p.vx + p.vy * p.vy > 400f) {
+                p.aimAngle = atan2(p.vy, p.vx)
+            }
+
+            // Clamp smoothly inside circular arena wall
+            val maxR = GameConstants.ARENA_RADIUS - p.bodyRadius - 8f
+            val dSq = p.x * p.x + p.y * p.y
+            if (dSq > maxR * maxR) {
+                val d = sqrt(dSq)
+                val s = maxR / d
+                p.x *= s
+                p.y *= s
+            }
+        }
+
+        // 2. Update pickups (scatter lerp & TTL) and rebuild intrusive spatial grid
+        updatePickupsAndGrid(dt)
+
+        // 3. O(1) spatial-grid pickup collection with smooth magnetic pull
+        collectPickupsWithMagnet(dt)
+
+        // 4. Bot AI steering & universal blade-to-blade sword combat
+        SimCombatAndAi.updateBots(this, dt)
+        SimCombatAndAi.resolveSwordCombat(this, dt)
+
+        // 5. Update pooled sparks & labels
+        updateSparksAndLabels(dt)
+
+        // 6. Keep arena populated smoothly with loose swords & coins
+        respawnTimerAccum += dt
+        if (respawnTimerAccum >= 0.45f) {
+            respawnTimerAccum = 0f
+            val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
+            val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
+            if (activeSwordPickups < targetSwords) spawnRandomArenaPickup(PooledPickup.KIND_SWORD)
+            if (activeCoinPickups < targetCoins) spawnRandomArenaPickup(PooledPickup.KIND_COIN)
+        }
+
+        // 7. Update single leader Crown owner (highest sword count, tie-break score)
+        updateLeaderCrown()
+
+        // 8. Check match timer end
+        if (!isDemo && !matchEnded) {
+            val remaining = GameConstants.MATCH_DURATION_SECONDS - matchTime
+            if (remaining <= 0f) {
+                finishMatch()
+            }
+        }
+
+        return pendingEvents
+    }
+
+    private fun clearAllPools() {
+        for (i in 0 until MAX_PICKUPS) {
+            pickups[i].active = false
+            pickups[i].nextInCell = -1
+        }
+        for (i in 0 until MAX_SPARKS) sparks[i].active = false
+        for (i in 0 until MAX_LABELS) labels[i].active = false
+        gridHeads.fill(-1)
+    }
+
+    private fun cellIndex(x: Float, y: Float): Int {
+        val cx = ((x + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        val cy = ((y + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        return cy * GRID_DIM + cx
+    }
+
+    private fun rebuildSpatialGrid() {
+        gridHeads.fill(-1)
+        for (i in 0 until MAX_PICKUPS) {
+            val pk = pickups[i]
+            if (!pk.active) continue
+            val cell = cellIndex(pk.x, pk.y)
+            pk.nextInCell = gridHeads[cell]
+            gridHeads[cell] = i
+        }
+    }
+
+    private fun updatePickupsAndGrid(dt: Float) {
+        gridHeads.fill(-1)
+        var swordCount = 0
+        var coinCount = 0
+        val maxR = GameConstants.ARENA_RADIUS - 32f
+
+        for (i in 0 until MAX_PICKUPS) {
+            val pk = pickups[i]
+            if (!pk.active) continue
+
+            pk.ttl -= dt
+            if (pk.ttl <= 0f) {
+                pk.active = false
+                continue
+            }
+            if (pk.pickupDelay > 0f) {
+                pk.pickupDelay = (pk.pickupDelay - dt).coerceAtLeast(0f)
+            }
+            // Lightweight knockback + vertical bounce physics for scattered swords
+            val airborne = pk.z > 0f || pk.vz > 0f
+            if (airborne) {
+                pk.vz -= 680f * dt
+                pk.z += pk.vz * dt
+                pk.angle += pk.spinSpeed * dt
+                if (pk.z <= 0f) {
+                    pk.z = 0f
+                    if (abs(pk.vz) > 58f) {
+                        pk.vz = -pk.vz * 0.38f
+                        pk.vx *= 0.52f
+                        pk.vy *= 0.52f
+                        pk.spinSpeed *= 0.45f
+                    } else {
+                        pk.vz = 0f
+                        pk.spinSpeed = 0f
+                    }
+                }
+            }
+            if (pk.vx != 0f || pk.vy != 0f) {
+                pk.x += pk.vx * dt
+                pk.y += pk.vy * dt
+                // Higher linear damping on ground so scattered swords stop firmly where they land
+                val drag = if (airborne) max(0f, 1f - 2.2f * dt) else max(0f, 1f - 10.5f * dt)
+                pk.vx *= drag
+                pk.vy *= drag
+                if (abs(pk.vx) < 6f && abs(pk.vy) < 6f) {
+                    pk.vx = 0f
+                    pk.vy = 0f
+                }
+                val dSq = pk.x * pk.x + pk.y * pk.y
+                if (dSq > maxR * maxR) {
+                    val d = sqrt(dSq)
+                    val s = maxR / d
+                    pk.x *= s
+                    pk.y *= s
+                    pk.vx *= -0.45f
+                    pk.vy *= -0.45f
+                }
+            } else if (pk.scatterLerp < 1f) {
+                // Lightweight scatter position lerp for non-bounce drops
+                val blend = min(1f, dt * 8.5f)
+                pk.x += (pk.targetX - pk.x) * blend
+                pk.y += (pk.targetY - pk.y) * blend
+                pk.scatterLerp = (pk.scatterLerp + dt * 2.8f).coerceAtMost(1f)
+                val dSq = pk.x * pk.x + pk.y * pk.y
+                if (dSq > maxR * maxR) {
+                    val d = sqrt(dSq)
+                    val s = maxR / d
+                    pk.x *= s
+                    pk.y *= s
+                    pk.targetX = pk.x
+                    pk.targetY = pk.y
+                }
+            }
+
+            if (pk.kind == PooledPickup.KIND_SWORD) swordCount++ else coinCount++
+
+            val cell = cellIndex(pk.x, pk.y)
+            pk.nextInCell = gridHeads[cell]
+            gridHeads[cell] = i
+        }
+        activeSwordPickups = swordCount
+        activeCoinPickups = coinCount
+    }
+
+    private fun collectPickupsWithMagnet(dt: Float) {
+        val playersCount = players.size
+        for (i in 0 until playersCount) {
+            val p = players[i]
+            if (!p.alive) continue
+
+            val hasMagnetBoost = p.isLocal && !isDemo && boostMagnetTimer > 0f
+            val coinMagnetR = p.bodyRadius + if (hasMagnetBoost) 160f else 52f
+            val coinMagnetRSq = coinMagnetR * coinMagnetR
+            val coinCollectR = p.bodyRadius + 20f
+            val coinCollectRSq = coinCollectR * coinCollectR
+            val queryR = max(coinMagnetR, p.bodyRadius + 16f)
+
+            val minCx = ((p.x - queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+            val maxCx = ((p.x + queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+            val minCy = ((p.y - queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+            val maxCy = ((p.y + queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+
+            for (cy in minCy..maxCy) {
+                val rowOff = cy * GRID_DIM
+                for (cx in minCx..maxCx) {
+                    var idx = gridHeads[rowOff + cx]
+                    while (idx >= 0) {
+                        val pk = pickups[idx]
+                        val nextIdx = pk.nextInCell
+                        if (pk.active && pk.pickupDelay <= 0f) {
+                            val dx = p.x - pk.x
+                            val dy = p.y - pk.y
+                            val dSq = dx * dx + dy * dy
+                            if (pk.kind == PooledPickup.KIND_SWORD) {
+                                // Strict body-touch pickup for swords: NO auto-magnet pull from distance
+                                val swordTouchR = p.bodyRadius + pk.radius
+                                if (dSq <= swordTouchR * swordTouchR) {
+                                    pk.active = false
+                                    activeSwordPickups = (activeSwordPickups - 1).coerceAtLeast(0)
+                                    addSwords(p, pk.value)
+                                    p.score += pk.value * 5
+                                    if (p.isLocal && !isDemo) {
+                                        pendingEvents.sounds.add("sword_pickup")
+                                    }
+                                }
+                            } else {
+                                // Coins: compact collect + gentle short-range pull
+                                if (dSq <= coinCollectRSq) {
+                                    pk.active = false
+                                    activeCoinPickups = (activeCoinPickups - 1).coerceAtLeast(0)
+                                    awardCoins(p, pk.value)
+                                    p.score += pk.value * 3
+                                    if (p.isLocal && !isDemo) {
+                                        pendingEvents.sounds.add("coin")
+                                    }
+                                } else if (dSq <= coinMagnetRSq) {
+                                    val d = sqrt(dSq).coerceAtLeast(0.01f)
+                                    val strength = 1f - (d / coinMagnetR)
+                                    val pullSpeed = 140f + strength * 220f
+                                    val step = pullSpeed * dt
+                                    pk.x += (dx / d) * step
+                                    pk.y += (dy / d) * step
+                                    pk.scatterLerp = 1f
+                                }
+                            }
+                        }
+                        idx = nextIdx
+                    }
+                }
+            }
+        }
+    }
+
+    fun findBestPickupForBot(x: Float, y: Float): Int {
+        val searchR = 460f
+        val minCx = ((x - searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        val maxCx = ((x + searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        val minCy = ((y - searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        val maxCy = ((y + searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+
+        var bestIdx = -1
+        var bestWeightSq = Float.POSITIVE_INFINITY
+
+        for (cy in minCy..maxCy) {
+            val rowOff = cy * GRID_DIM
+            for (cx in minCx..maxCx) {
+                var idx = gridHeads[rowOff + cx]
+                while (idx >= 0) {
+                    val pk = pickups[idx]
+                    if (pk.active && pk.pickupDelay <= 0f) {
+                        val dx = pk.x - x
+                        val dy = pk.y - y
+                        // Strongly prefer loose/scattered swords over coins
+                        val weight = if (pk.kind == PooledPickup.KIND_SWORD) 0.45f else 1.2f
+                        val wSq = (dx * dx + dy * dy) * weight
+                        if (wSq < bestWeightSq) {
+                            bestWeightSq = wSq
+                            bestIdx = idx
+                        }
+                    }
+                    idx = pk.nextInCell
+                }
+            }
+        }
+        return bestIdx
+    }
+
+    fun spawnPooledPickup(
+        kind: Int,
+        startX: Float,
+        startY: Float,
+        targetX: Float,
+        targetY: Float,
+        value: Int,
+        skinIdx: Int = 0,
+        pickupDelay: Float = 0f
+    ): PooledPickup {
+        val pk = pickups[pickupCursor]
+        pickupCursor = (pickupCursor + 1) % MAX_PICKUPS
+
+        // Track counters if overwriting an active slot
+        if (pk.active) {
+            if (pk.kind == PooledPickup.KIND_SWORD) activeSwordPickups = (activeSwordPickups - 1).coerceAtLeast(0)
+            else activeCoinPickups = (activeCoinPickups - 1).coerceAtLeast(0)
+        }
+
+        val maxR = GameConstants.ARENA_RADIUS - 40f
+        var tx = targetX
+        var ty = targetY
+        val dSq = tx * tx + ty * ty
+        if (dSq > maxR * maxR) {
+            val d = sqrt(dSq)
+            tx *= maxR / d
+            ty *= maxR / d
+        }
+
+        pk.active = true
+        pk.kind = kind
+        pk.x = startX
+        pk.y = startY
+        pk.targetX = tx
+        pk.targetY = ty
+        pk.scatterLerp = if (hypot(tx - startX, ty - startY) > 2f) 0f else 1f
+        pk.vx = 0f
+        pk.vy = 0f
+        pk.z = 0f
+        pk.vz = 0f
+        pk.spinSpeed = 0f
+        pk.value = value
+        pk.skinIdx = skinIdx
+        pk.angle = Random.nextFloat() * 6.28318f
+        pk.radius = if (kind == PooledPickup.KIND_SWORD) 13f else 11f
+        pk.ttl = if (kind == PooledPickup.KIND_SWORD) 48f else 52f
+        pk.pickupDelay = pickupDelay
+
+        if (kind == PooledPickup.KIND_SWORD) activeSwordPickups++ else activeCoinPickups++
+        return pk
+    }
+
+    /**
+     * Spawn a disarmed neutral sword pickup with knockback + vertical bounce physics.
+     * Uses the pre-warmed Object Pool (zero allocation).
+     */
+    fun spawnScatteredSword(
+        startX: Float,
+        startY: Float,
+        dirX: Float,
+        dirY: Float,
+        skinIdx: Int,
+        pickupDelay: Float = 0.28f
+    ): PooledPickup {
+        val pk = spawnPooledPickup(
+            kind = PooledPickup.KIND_SWORD,
+            startX = startX,
+            startY = startY,
+            targetX = startX,
+            targetY = startY,
+            value = 1,
+            skinIdx = skinIdx,
+            pickupDelay = pickupDelay
+        )
+        val len = hypot(dirX, dirY).coerceAtLeast(0.01f)
+        val speed = 320f + Random.nextFloat() * 130f
+        pk.vx = (dirX / len) * speed
+        pk.vy = (dirY / len) * speed
+        pk.z = 12f
+        pk.vz = 210f + Random.nextFloat() * 70f
+        val spinDir = if ((scatterCounter and 1) == 0) 1f else -1f
+        pk.spinSpeed = spinDir * (6.5f + Random.nextFloat() * 3.5f)
+        pk.scatterLerp = 1f
+        return pk
+    }
+
+    private fun spawnRandomArenaPickup(kind: Int) {
+        val ang = Random.nextFloat() * 6.28318f
+        val r = sqrt(Random.nextFloat()) * (GameConstants.ARENA_RADIUS - 140f)
+        val px = cos(ang) * r
+        val py = sin(ang) * r
+        val valAmt = if (kind == PooledPickup.KIND_SWORD) 1 else (1 + Random.nextInt(4))
+        spawnPooledPickup(
+            kind = kind,
+            startX = px,
+            startY = py,
+            targetX = px,
+            targetY = py,
+            value = valAmt,
+            skinIdx = if (kind == PooledPickup.KIND_SWORD) Random.nextInt(6) else 0,
+            pickupDelay = 0f
+        )
+    }
+
+    fun spawnPooledSparks(x: Float, y: Float, color: Int, count: Int, speed: Float) {
+        val safeCount = count.coerceAtMost(10)
+        for (k in 0 until safeCount) {
+            val sp = sparks[sparkCursor]
+            sparkCursor = (sparkCursor + 1) % MAX_SPARKS
+            val a = Random.nextFloat() * 6.28318f
+            val s = speed * (0.4f + Random.nextFloat() * 0.6f)
+            sp.active = true
+            sp.x = x
+            sp.y = y
+            sp.vx = cos(a) * s
+            sp.vy = sin(a) * s
+            sp.color = color
+            sp.radius = 3.2f + Random.nextFloat() * 2.8f
+            sp.maxLife = 0.22f
+            sp.life = 0.22f
+        }
+    }
+
+    fun spawnPooledLabel(x: Float, y: Float, text: String, color: Int, scale: Float = 1f) {
+        val lbl = labels[labelCursor]
+        labelCursor = (labelCursor + 1) % MAX_LABELS
+        lbl.active = true
+        lbl.x = x
+        lbl.y = y
+        lbl.vy = -44f
+        lbl.text = text
+        lbl.color = color
+        lbl.scale = scale
+        lbl.maxLife = 0.55f
+        lbl.life = 0.55f
+    }
+
+    private fun updateSparksAndLabels(dt: Float) {
+        for (i in 0 until MAX_SPARKS) {
+            val sp = sparks[i]
+            if (!sp.active) continue
+            sp.life -= dt
+            if (sp.life <= 0f) {
+                sp.active = false
+            } else {
+                sp.x += sp.vx * dt
+                sp.y += sp.vy * dt
+                val damp = max(0f, 1f - 5f * dt)
+                sp.vx *= damp
+                sp.vy *= damp
+            }
+        }
+        for (i in 0 until MAX_LABELS) {
+            val lbl = labels[i]
+            if (!lbl.active) continue
+            lbl.life -= dt
+            if (lbl.life <= 0f) {
+                lbl.active = false
+            } else {
+                lbl.y += lbl.vy * dt
+            }
+        }
+    }
+
+    private fun updateLeaderCrown() {
+        var leader: SimPlayer? = null
+        for (i in 0 until players.size) {
+            val p = players[i]
+            if (!p.alive) {
+                p.isKing = false
+                continue
+            }
+            if (leader == null ||
+                p.swordCount > leader.swordCount ||
+                (p.swordCount == leader.swordCount && p.score > leader.score)
+            ) {
+                leader = p
+            }
+        }
+        for (i in 0 until players.size) {
+            val p = players[i]
+            p.isKing = (p === leader && p.swordCount > 0)
+        }
+        kingId = leader?.id
+    }
+
+    fun findSafeSpawnPosition(
+        spawningRingRadius: Float,
+        preferNear: SimPlayer? = null,
+        excludeId: String? = null
+    ): Pair<Float, Float> {
+        val maxR = (GameConstants.ARENA_RADIUS - spawningRingRadius - 120f).coerceAtLeast(240f)
+        var bestX = 0f
+        var bestY = 0f
+        var bestMargin = Float.NEGATIVE_INFINITY
+
+        for (attempt in 0 until 28) {
+            val cx: Float
+            val cy: Float
+            if (preferNear != null && attempt < 14) {
+                val a = Random.nextFloat() * 6.28318f
+                val d = preferNear.ringRadius + spawningRingRadius + 140f + Random.nextFloat() * 200f
+                val rx = preferNear.x + cos(a) * d
+                val ry = preferNear.y + sin(a) * d
+                val rd = hypot(rx, ry)
+                if (rd > maxR && rd > 1f) {
+                    cx = rx * (maxR / rd)
+                    cy = ry * (maxR / rd)
+                } else {
+                    cx = rx
+                    cy = ry
+                }
+            } else {
+                val a = Random.nextFloat() * 6.28318f
+                val r = sqrt(Random.nextFloat()) * maxR
+                cx = cos(a) * r
+                cy = sin(a) * r
+            }
+
+            var minMargin = Float.POSITIVE_INFINITY
+            for (i in 0 until players.size) {
+                val other = players[i]
+                if (!other.alive || other.id == excludeId) continue
+                val req = other.ringRadius + spawningRingRadius + 80f
+                val m = hypot(cx - other.x, cy - other.y) - req
+                if (m < minMargin) minMargin = m
+            }
+            if (minMargin >= 0f) return cx to cy
+            if (minMargin > bestMargin) {
+                bestMargin = minMargin
+                bestX = cx
+                bestY = cy
+            }
+        }
+        return bestX to bestY
+    }
+
+    fun spawnBot(isFriend: Boolean = false, preferNear: SimPlayer? = null): SimPlayer {
+        val baseName = botNames[botNameCursor % botNames.size]
+        botNameCursor++
+        val ch = GameCatalog.CHARACTERS[Random.nextInt(GameCatalog.CHARACTERS.size)]
+        val skin = GameCatalog.SWORD_SKINS[Random.nextInt(min(10, GameCatalog.SWORD_SKINS.size))]
+        val botSkill = Random.nextInt(1, 3)
+        val startSwords = if (isFriend) BladePhysics.computeStartingSwords(botSkill) else Random.nextInt(2, 5)
+        val ringR = BladePhysics.computeRingRadius(startSwords)
+        val (bx, by) = findSafeSpawnPosition(ringR, preferNear = preferNear)
+        val bot = SimPlayer(
+            id = "bot_${nextEventSeq++}",
+            name = if (isFriend) "Ally_$baseName" else baseName,
+            isBot = true,
+            isFriend = isFriend,
+            characterId = ch.id,
+            skinId = skin.id,
+            colorTheme = ch.colorTheme,
+            botFaceIndex = Random.nextInt(0, 35),
+            x = bx,
+            y = by,
+            aiTargetX = bx,
+            aiTargetY = by,
+            skillLevel = botSkill,
+            swordCount = startSwords,
+            spawnProtectTimer = 0.8f
+        )
+        BladePhysics.syncPlayerGeometry(bot)
+        players.add(bot)
+        return bot
+    }
+
+    private fun respawnBot(bot: SimPlayer) {
+        bot.alive = true
+        bot.deathAnimTimer = 0f
+        bot.vx = 0f
+        bot.vy = 0f
+        bot.boostEnergy = 100f
+        bot.boosting = false
+        bot.dashTimer = 0f
+        bot.dashCooldown = 0f
+        bot.clashAccum = 0f
+        bot.clashCooldown = 0f
+        bot.skillRetainCounter = 0
+        bot.clashFlashTimer = 0f
+        bot.hitFlashTimer = 0f
+        bot.spawnProtectTimer = 0.8f
+        bot.coins = 0
+        setSwordCount(bot, if (bot.isFriend) BladePhysics.computeStartingSwords(bot.skillLevel) else Random.nextInt(2, 5))
+        val (rx, ry) = findSafeSpawnPosition(bot.ringRadius, excludeId = bot.id)
+        bot.x = rx
+        bot.y = ry
+        bot.aiTargetX = rx
+        bot.aiTargetY = ry
+    }
+
+    fun upsertRemotePeer(pkt: BtGamePacket.PlayerState, coopAllies: Boolean) {
+        btPeerName = pkt.name
+        val existing = players.find { it.id == "bt_peer" }
+        if (existing == null) {
+            val peer = SimPlayer(
+                id = "bt_peer",
+                name = pkt.name,
+                isFriend = coopAllies,
+                isRemotePeer = true,
+                characterId = "frost_warden",
+                skinId = pkt.skinId,
+                colorTheme = if (coopAllies) "emerald" else "sky",
+                botFaceIndex = 4,
+                x = pkt.x,
+                y = pkt.y,
+                vx = pkt.vx,
+                vy = pkt.vy,
+                aimAngle = pkt.aimAngle,
+                score = pkt.score,
+                kills = pkt.kills,
+                alive = pkt.alive,
+                boosting = pkt.boosting,
+                swordCount = pkt.swordCount.coerceAtLeast(0)
+            )
+            BladePhysics.syncPlayerGeometry(peer)
+            players.add(peer)
+        } else {
+            existing.name = pkt.name
+            existing.skinId = pkt.skinId
+            existing.x += (pkt.x - existing.x) * 0.55f
+            existing.y += (pkt.y - existing.y) * 0.55f
+            existing.vx = pkt.vx
+            existing.vy = pkt.vy
+            existing.aimAngle = pkt.aimAngle
+            existing.score = pkt.score
+            existing.kills = pkt.kills
+            existing.alive = pkt.alive
+            existing.boosting = pkt.boosting
+            if (existing.swordCount != pkt.swordCount) {
+                setSwordCount(existing, pkt.swordCount)
+            }
+        }
+    }
+
+    fun removeRemotePeer() {
+        btPeerName = null
+        players.removeAll { it.isRemotePeer }
+    }
+
+    fun finishMatch() {
+        if (matchEnded) return
+        matchEnded = true
+        val local = findLocalPlayer()
+        val sorted = players.sortedWith(
+            compareByDescending<SimPlayer> { it.swordCount }
+                .thenByDescending { it.score }
+        )
+        val isVictory = sorted.firstOrNull()?.isLocal == true
+        val coinsEarned = (local?.bankedCoins ?: 0) + (local?.coins ?: 0)
+        pendingEvents.sounds.add(if (isVictory) "victory" else "defeat")
+        pendingEvents.matchSummary = MatchSummary(
+            reason = if (isVictory) "victory" else "timeout",
+            victory = isVictory,
+            score = local?.score ?: 0,
+            kills = local?.kills ?: 0,
+            bossKills = 0,
+            pvpKills = local?.kills ?: 0,
+            survivalTime = matchTime,
+            maxBlades = local?.maxBladesReached ?: BladePhysics.STARTING_SWORDS,
+            coinsEarned = coinsEarned,
+            bankedCoins = local?.bankedCoins ?: 0,
+            xpEarned = ((local?.score ?: 0) / 10 + (local?.kills ?: 0) * 15),
+            topPlayers = sorted.map {
+                PodiumEntry(
+                    name = it.name,
+                    kills = it.kills,
+                    score = it.score,
+                    isLocal = it.isLocal,
+                    swords = it.swordCount,
+                    coins = it.coins + it.bankedCoins,
+                    level = it.skillLevel
+                )
+            }
+        )
+    }
+
+    /**
+     * Build HUD snapshot on low-frequency cadence (~18 Hz), never every physics frame.
+     */
+    fun getHudSnapshot(): HudSnapshot {
+        val local = findLocalPlayer() ?: return HudSnapshot()
+        val count = players.size.coerceAtMost(sortIndices.size)
+        for (i in 0 until count) sortIndices[i] = i
+        // Simple insertion sort (tiny n <= 20, zero allocations)
+        for (i in 1 until count) {
+            val key = sortIndices[i]
+            val kp = players[key]
+            var j = i - 1
+            while (j >= 0) {
+                val jp = players[sortIndices[j]]
+                val better = kp.swordCount > jp.swordCount ||
+                    (kp.swordCount == jp.swordCount && kp.score > jp.score)
+                if (!better) break
+                sortIndices[j + 1] = sortIndices[j]
+                j--
+            }
+            sortIndices[j + 1] = key
+        }
+
+        val topLimit = min(9, count)
+        val leaders = ArrayList<LiveLeaderEntry>(topLimit)
+        var localRank = 1
+        for (r in 0 until count) {
+            val p = players[sortIndices[r]]
+            if (p.isLocal) localRank = r + 1
+            if (r < topLimit) {
+                leaders.add(
+                    LiveLeaderEntry(
+                        name = p.name,
+                        swords = p.swordCount,
+                        score = p.score,
+                        isLocal = p.isLocal,
+                        isKing = p.isKing
+                    )
+                )
+            }
+        }
+
+        val dots = ArrayList<MinimapDot>(count + 24)
+        var aliveCount = 0
+        var enemyCount = 0
+        var friendCount = 0
+        for (i in 0 until players.size) {
+            val p = players[i]
+            if (!p.alive) continue
+            aliveCount++
+            if (p.isLocal) continue
+            val kind = when {
+                p.isFriend || p.isRemotePeer -> {
+                    friendCount++
+                    "friend"
+                }
+                p.swordCount > local.swordCount -> {
+                    enemyCount++
+                    "danger"
+                }
+                else -> {
+                    enemyCount++
+                    "prey"
+                }
+            }
+            dots.add(MinimapDot(p.x, p.y, kind, p.isKing))
+        }
+        // Sample up to 24 active pickups as subtle white dots on radar
+        var addedPickups = 0
+        var pi = 0
+        while (pi < MAX_PICKUPS && addedPickups < 24) {
+            val pk = pickups[pi]
+            if (pk.active) {
+                dots.add(MinimapDot(pk.x, pk.y, "pickup", false))
+                addedPickups++
+            }
+            pi += 11
+        }
+
+        val skinDef = GameCatalog.SWORD_SKINS.find { it.id == local.skinId } ?: GameCatalog.SWORD_SKINS.first()
+        val remaining = (GameConstants.MATCH_DURATION_SECONDS - matchTime).coerceAtLeast(0f)
+
+        return HudSnapshot(
+            alive = local.alive,
+            playerName = local.name,
+            characterId = local.characterId,
+            colorTheme = local.colorTheme,
+            score = local.score,
+            coins = local.coins,
+            bankedCoins = local.bankedCoins,
+            kills = local.kills,
+            skillLevel = local.skillLevel,
+            swordCount = local.swordCount,
+            formattedSwordCount = local.cachedCountText,
+            bladeSkin = skinDef,
+            boostEnergy = local.boostEnergy.roundToInt().coerceIn(0, 100),
+            boosting = local.boosting,
+            rank = localRank,
+            totalInArena = aliveCount.coerceAtLeast(1),
+            boostMagnetLeft = boostMagnetTimer,
+            boostSpeedLeft = boostSpeedTimer,
+            boostZoomLeft = boostZoomTimer,
+            chargesMagnet = chargesMagnet,
+            chargesSpeed = chargesSpeed,
+            chargesZoom = chargesZoom,
+            dashCooldown = local.dashCooldown,
+            dashMaxCooldown = BladePhysics.computeDashCooldown(local.skillLevel),
+            isDashing = local.dashTimer > 0f,
+            matchTime = matchTime,
+            remainingTime = remaining,
+            arenaRadius = GameConstants.ARENA_RADIUS,
+            aliveCount = aliveCount,
+            enemyCount = enemyCount,
+            friendCount = friendCount,
+            isKing = local.isKing,
+            topLeaders = leaders,
+            minimap = MinimapSnapshot(
+                localX = local.x,
+                localY = local.y,
+                localAlive = local.alive,
+                dots = dots
+            ),
+            roomCode = roomCode,
+            btPeerName = btPeerName
+        )
+    }
+}
