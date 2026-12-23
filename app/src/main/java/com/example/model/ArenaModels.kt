@@ -56,6 +56,7 @@ data class SimPlayer(
     var alive: Boolean = true,
     var deathAnimTimer: Float = 0f,
     var spawnProtectTimer: Float = 0f,
+    var shieldMaxDuration: Float = 3.0f,
     // Boost / Dash (optional smooth speed burst)
     var boostEnergy: Float = 100f,
     var boosting: Boolean = false,
@@ -68,10 +69,13 @@ data class SimPlayer(
     var score: Int = 0,
     var coins: Int = 0,
     var bankedCoins: Int = 0,
+    var totalCoinsCollected: Int = 0,
     var maxBladesReached: Int = 5,
     var streakKills: Int = 0,
     var streakTimer: Float = 0f,
     var isKing: Boolean = false,
+    var tauntBubbleText: String = "",
+    var tauntBubbleTimer: Float = 0f,
     // AI steering state
     var aiRespawnTimer: Float = 0f,
     var aiTargetX: Float = 0f,
@@ -194,13 +198,19 @@ data class HudSnapshot(
     val boostMagnetLeft: Float = 0f,
     val boostSpeedLeft: Float = 0f,
     val boostZoomLeft: Float = 0f,
+    val boostShieldLeft: Float = 0f,
+    val boostMaxDuration: Float = 20f,
+    val shieldMaxDuration: Float = 3f,
     val chargesMagnet: Int = 1,
     val chargesSpeed: Int = 1,
     val chargesZoom: Int = 1,
+    val chargesShield: Int = 1,
     val topLeaders: List<LiveLeaderEntry> = emptyList(),
     val minimap: MinimapSnapshot = MinimapSnapshot(),
     val roomCode: String? = null,
-    val btPeerName: String? = null
+    val btPeerName: String? = null,
+    val friendsOnly: Boolean = false,
+    val roomMaxPlayers: Int = 4
 )
 
 data class ActiveHookBanner(

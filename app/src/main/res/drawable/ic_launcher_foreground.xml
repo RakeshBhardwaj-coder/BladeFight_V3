@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/bladefight_app_icon_1797685373579"
+        android:drawable="@drawable/bladefight_app_emblem"
         android:gravity="center" />
 </layer-list>

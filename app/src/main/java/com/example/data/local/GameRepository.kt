@@ -217,6 +217,9 @@ class GameRepository(private val context: Context) {
         obj.put("selectedCoinStyleId", p.selectedCoinStyleId)
         obj.put("selectedPropId", p.selectedPropId)
         obj.put("deathMessage", p.deathMessage)
+        obj.put("bubbleArenaMigrated", true)
+        obj.put("tealMarbleMigrated", true)
+        obj.put("purpleMarbleMigrated", true)
 
         obj.put("unlockedCharacters", JSONArray(p.unlockedCharacters.toList()))
         obj.put("unlockedSkins", JSONArray(p.unlockedSkins.toList()))
@@ -231,6 +234,8 @@ class GameRepository(private val context: Context) {
         obj.put("unlockedAchievements", JSONArray(p.unlockedAchievements.toList()))
 
         obj.put("rewardedWatchCount", p.rewardedWatchCount)
+        obj.put("email", p.email)
+        obj.put("authProvider", p.authProvider)
         obj.put("isLoggedIn", p.isLoggedIn)
         obj.put("loginBonusClaimed", p.loginBonusClaimed)
         obj.put("tutorialStep", p.tutorialStep)
@@ -349,6 +354,13 @@ class GameRepository(private val context: Context) {
                 )
             } else PlayerSettings()
 
+            val rawSelectedTile = o.optString("selectedTileId", "purple_marble")
+            val migratedToPurple = o.optBoolean("purpleMarbleMigrated", false)
+            val resolvedTileId = if (!migratedToPurple || rawSelectedTile !in WorkshopDecorCatalog.VALID_TILE_IDS) {
+                "purple_marble"
+            } else {
+                rawSelectedTile
+            }
             val matchesPlayed = o.optInt("matchesPlayed", 0)
             PlayerProfile(
                 uid = o.optString("uid", "local_${(100000..999999).random()}"),
@@ -370,19 +382,19 @@ class GameRepository(private val context: Context) {
                 selectedCharacter = o.optString("selectedCharacter", "crimson_knight"),
                 selectedSkin = o.optString("selectedSkin", "molten_edge"),
                 selectedMap = o.optString("selectedMap", "default_arena"),
-                selectedTileId = o.optString("selectedTileId", "obsidian_grid"),
+                selectedTileId = resolvedTileId,
                 selectedCoinStyleId = o.optString("selectedCoinStyleId", "classic_gold"),
                 selectedPropId = o.optString("selectedPropId", "none_props"),
                 unlockedCharacters = strSet("unlockedCharacters", setOf("crimson_knight")),
                 unlockedSkins = strSet("unlockedSkins", setOf("molten_edge")),
                 unlockedMaps = strSet("unlockedMaps", setOf("default_arena")),
-                unlockedTiles = strSet("unlockedTiles", setOf("obsidian_grid")),
+                unlockedTiles = strSet("unlockedTiles", setOf("purple_marble", "teal_marble")),
                 unlockedCoinStyles = strSet("unlockedCoinStyles", setOf("classic_gold")),
                 unlockedProps = strSet("unlockedProps", setOf("none_props")),
                 unlockedFaces = intSet("unlockedFaces", FaceCustomizerCatalog.STARTER_UNLOCKED_FACES),
                 unlockedEyes = intSet("unlockedEyes", FaceCustomizerCatalog.STARTER_UNLOCKED_EYES),
                 unlockedEmojis = intSet("unlockedEmojis", FaceCustomizerCatalog.STARTER_UNLOCKED_EMOJIS),
-                unlockedTaunts = strSet("unlockedTaunts", setOf("better_luck", "too_slow", "blade_win")),
+                unlockedTaunts = strSet("unlockedTaunts", GameCatalog.TAUNT_OPTIONS.map { it.id }.toSet()),
                 unlockedAchievements = strSet("unlockedAchievements", emptySet()),
                 adProgress = adMap,
                 rewardedWatchCount = o.optInt("rewardedWatchCount", 0),
@@ -390,6 +402,8 @@ class GameRepository(private val context: Context) {
                 shopUpgrades = upgMap,
                 customFace = customFace,
                 deathMessage = o.optString("deathMessage", PlayerProfile.DEFAULT_DEATH_MESSAGE),
+                email = o.optString("email", ""),
+                authProvider = o.optString("authProvider", if (o.optBoolean("isLoggedIn", false)) "google" else "guest"),
                 isLoggedIn = o.optBoolean("isLoggedIn", false),
                 loginBonusClaimed = o.optBoolean("loginBonusClaimed", false),
                 tutorialStep = o.optInt("tutorialStep", if (matchesPlayed > 0) PlayerProfile.TUTORIAL_PLAY_READY else 0),

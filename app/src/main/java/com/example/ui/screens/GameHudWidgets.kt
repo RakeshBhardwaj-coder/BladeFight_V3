@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,8 +18,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,14 +38,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.model.HudSnapshot
 import com.example.model.LiveLeaderEntry
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlin.math.max
 
 /**
  * 1. Top-Left frameless Leaderboard panel ("Top players (in the arena: X)")
- * showing ranks 1..9 plus the player's own standing pinned in bright yellow at the bottom.
+ * showing ranks 1..9 plus the player's own standing pinned in warm gold at the bottom.
  */
 @Composable
 fun FramelessArenaLeaderboard(
@@ -52,18 +58,23 @@ fun FramelessArenaLeaderboard(
     localValue: Int,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     Column(
         modifier = modifier
-            .widthIn(min = 160.dp, max = 212.dp)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(1.5.dp)
+            .widthIn(min = 128.dp, max = 166.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(WellBg.copy(alpha = 0.56f))
+            .border(1.dp, BevelRimHighlight.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(0.5.dp)
     ) {
         Text(
-            text = "Top players (in the arena: $totalInArena)",
+            text = "${strings.topPlayers} (${strings.inArena}: $totalInArena)",
             fontFamily = DmSansFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 10.5.sp,
-            color = WarmWhite.copy(alpha = 0.78f),
+            fontSize = 8.5.sp,
+            lineHeight = 10.sp,
+            color = TealAccent.copy(alpha = 0.92f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -71,7 +82,7 @@ fun FramelessArenaLeaderboard(
         val showList = leaders.take(9)
         showList.forEachIndexed { idx, entry ->
             val rankNum = idx + 1
-            val rowColor = if (entry.isLocal) GoldPrimary else WarmWhite.copy(alpha = 0.88f)
+            val rowColor = if (entry.isLocal) GoldPrimary else WarmWhite.copy(alpha = 0.90f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -81,30 +92,31 @@ fun FramelessArenaLeaderboard(
                     text = "$rankNum. ${entry.name}",
                     fontFamily = DmSansFontFamily,
                     fontWeight = if (entry.isLocal) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    fontSize = 10.5.sp,
+                    fontSize = 8.5.sp,
+                    lineHeight = 10.sp,
                     color = rowColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    modifier = Modifier.weight(1f).padding(end = 4.dp)
                 )
                 Text(
                     text = "%,d".format(if (entry.score > 0) entry.score else entry.swords),
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
+                    fontSize = 8.sp,
+                    lineHeight = 10.sp,
                     color = rowColor,
                     maxLines = 1
                 )
             }
         }
 
-        // Player's own rank highlighted in bright yellow at bottom row if outside top 9 or always clear
         val localAlreadyInTop = showList.any { it.isLocal }
         if (!localAlreadyInTop) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 1.dp),
+                    .padding(top = 0.5.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -112,17 +124,19 @@ fun FramelessArenaLeaderboard(
                     text = "$localRank. $localName",
                     fontFamily = DmSansFontFamily,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp,
+                    fontSize = 8.5.sp,
+                    lineHeight = 10.sp,
                     color = GoldPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    modifier = Modifier.weight(1f).padding(end = 4.dp)
                 )
                 Text(
                     text = "%,d".format(localValue),
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Black,
-                    fontSize = 10.5.sp,
+                    fontSize = 8.sp,
+                    lineHeight = 10.sp,
                     color = GoldPrimary,
                     maxLines = 1
                 )
@@ -131,97 +145,220 @@ fun FramelessArenaLeaderboard(
     }
 }
 
+private data class ArenaMiniTask(
+    val title: String,
+    val target: Int,
+    val isKills: Boolean = false
+)
+
+private val ARENA_MINI_TASKS = listOf(
+    ArenaMiniTask("Collect 20 coins", 20, isKills = false),
+    ArenaMiniTask("Collect 60 coins", 60, isKills = false),
+    ArenaMiniTask("Defeat 1 enemy", 1, isKills = true),
+    ArenaMiniTask("Collect 120 coins", 120, isKills = false),
+    ArenaMiniTask("Defeat 3 enemies", 3, isKills = true),
+    ArenaMiniTask("Collect 250 coins", 250, isKills = false),
+    ArenaMiniTask("Defeat 5 enemies", 5, isKills = true),
+    ArenaMiniTask("Collect 500 coins", 500, isKills = false)
+)
+
 /**
- * 2. Top-Center Quest Box with chest icon + objective + green progress bar,
- * plus circular active power-up radial timer badges underneath.
+ * 2. Top-Center Quest Box with progressive small-to-large tasks that auto-hide
+ * after 5 seconds and briefly reappear when a task advances, plus active radial buff timers.
  */
 @Composable
 fun QuestAndBuffsHeader(
     progress: Int,
-    target: Int = 2200,
+    kills: Int = 0,
     boostMagnetLeft: Float,
     boostSpeedLeft: Float,
     boostZoomLeft: Float,
+    boostShieldLeft: Float = 0f,
+    boostMaxDuration: Float = 20f,
+    shieldMaxDuration: Float = 3f,
     modifier: Modifier = Modifier
 ) {
-    val clamped = progress.coerceIn(0, target)
-    val frac = (clamped.toFloat() / target.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    var taskIndex by remember { mutableIntStateOf(0) }
+    var visible by remember { mutableStateOf(true) }
+    var completedCelebration by remember { mutableStateOf(false) }
+
+    val currentTask = ARENA_MINI_TASKS[taskIndex.coerceIn(0, ARENA_MINI_TASKS.lastIndex)]
+    val currentValue = if (currentTask.isKills) kills else progress
+    val clamped = currentValue.coerceIn(0, currentTask.target)
+    val frac = (clamped.toFloat() / currentTask.target.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val isDoneNow = currentValue >= currentTask.target
+
+    LaunchedEffect(isDoneNow, taskIndex) {
+        if (isDoneNow && taskIndex < ARENA_MINI_TASKS.lastIndex) {
+            completedCelebration = true
+            visible = true
+            delay(1150L)
+            completedCelebration = false
+            taskIndex += 1
+        } else if (isDoneNow) {
+            completedCelebration = true
+            visible = true
+        }
+    }
+
+    LaunchedEffect(taskIndex) {
+        visible = true
+        delay(5000L)
+        if (!completedCelebration) visible = false
+    }
+
+    val panelBorder = if (completedCelebration) EmeraldTop else GoldTrim.copy(alpha = 0.88f)
+    val panelGradient = if (completedCelebration) {
+        listOf(Color(0xFF123B32).copy(alpha = 0.96f), Color(0xFF0A2420).copy(alpha = 0.96f))
+    } else {
+        listOf(PanelBgTop.copy(alpha = 0.94f), PanelBgBottom.copy(alpha = 0.96f))
+    }
 
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .widthIn(min = 178.dp, max = 236.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xB8081224))
-                .border(1.5.dp, Color(0x6693C5FD), RoundedCornerShape(14.dp))
-                .padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 }
         ) {
-            Image(
-                painter = painterResource(id = com.example.R.drawable.ic_ui_chest),
-                contentDescription = "Quest Chest",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(32.dp)
-            )
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = "Collect %,d swords/coins".format(target),
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    color = WarmWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF0E1D33))
-                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(999.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(min = 200.dp, max = 266.dp)
+                    .shadow(6.dp, RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Brush.verticalGradient(panelGradient))
+                    .border(2.2.dp, panelBorder, RoundedCornerShape(15.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (completedCelebration) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .fillMaxHeight()
-                            .fillMaxWidth(frac.coerceAtLeast(0.03f))
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(EmeraldTop.copy(alpha = 0.24f))
+                            .border(1.5.dp, EmeraldTop, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Task Complete",
+                            tint = EmeraldTop,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                } else {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_ui_chest),
+                        contentDescription = "Quest Chest",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                val strings = LocalAppStrings.current
+                val localizedTaskTitle = if (currentTask.isKills) {
+                    if (currentTask.target == 1) strings.defeatEnemySingular
+                    else strings.defeatEnemiesFormat.format(currentTask.target)
+                } else {
+                    strings.collectCoinsFormat.format(currentTask.target)
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (completedCelebration) {
+                            Text(
+                                text = "TASK COMPLETE!",
+                                fontFamily = AlfaSlabOneFontFamily,
+                                fontSize = 10.5.sp,
+                                color = EmeraldTop,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            if (taskIndex > 0) {
+                                Text(
+                                    text = "NEW TASK",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 8.sp,
+                                    color = GoldDarkText,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(GoldPrimary)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                            Text(
+                                text = localizedTaskTitle,
+                                fontFamily = DmSansFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp,
+                                color = WarmWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(11.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF16A34A), Color(0xFF4ADE80))))
-                    )
-                    Text(
-                        text = "$clamped/%,d".format(target),
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 7.5.sp,
-                        color = WarmWhite,
-                        maxLines = 1
-                    )
+                            .background(WellBg)
+                            .border(1.dp, ComicInk, RoundedCornerShape(999.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .fillMaxWidth(if (completedCelebration) 1f else frac.coerceAtLeast(0.04f))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        if (completedCelebration) listOf(EmeraldBottom, EmeraldTop)
+                                        else listOf(TealDeep, TealAccent)
+                                    )
+                                )
+                        )
+                        Text(
+                            text = if (completedCelebration) "${currentTask.target}/%,d".format(currentTask.target) else "$clamped/%,d".format(currentTask.target),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = WarmWhite,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
 
-        // Active radial buff timers directly below quest box
-        if (boostZoomLeft > 0f || boostSpeedLeft > 0f || boostMagnetLeft > 0f) {
+        if (boostZoomLeft > 0f || boostSpeedLeft > 0f || boostMagnetLeft > 0f || boostShieldLeft > 0f) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (boostShieldLeft > 0f) {
+                    ActiveBuffTimerChip(Icons.Rounded.Shield, (boostShieldLeft / shieldMaxDuration.coerceAtLeast(0.5f)), EmeraldTop, "Defense Shield")
+                }
                 if (boostZoomLeft > 0f) {
-                    ActiveBuffTimerChip(Icons.Rounded.ZoomOutMap, boostZoomLeft / 20f, SkyTop, "Zoom Boost")
+                    ActiveBuffTimerChip(Icons.Rounded.ZoomOutMap, boostZoomLeft / boostMaxDuration.coerceAtLeast(1f), TealAccent, "Zoom Boost")
                 }
                 if (boostSpeedLeft > 0f) {
-                    ActiveBuffTimerChip(Icons.Rounded.Bolt, boostSpeedLeft / 20f, GoldPrimary, "Speed Boost")
+                    ActiveBuffTimerChip(Icons.Rounded.Bolt, boostSpeedLeft / boostMaxDuration.coerceAtLeast(1f), GoldPrimary, "Speed Boost")
                 }
                 if (boostMagnetLeft > 0f) {
-                    ActiveBuffTimerChip(Icons.Rounded.Attractions, boostMagnetLeft / 20f, Color(0xFFFB7185), "Magnet Boost")
+                    ActiveBuffTimerChip(Icons.Rounded.Attractions, boostMagnetLeft / boostMaxDuration.coerceAtLeast(1f), RoseDanger, "Magnet Boost")
                 }
             }
         }
@@ -242,9 +379,9 @@ private fun ActiveBuffTimerChip(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokeW = 3.dp.toPx()
             val pad = strokeW * 0.5f + 1.dp.toPx()
-            drawCircle(color = Color(0xD8081426))
+            drawCircle(color = WellBg.copy(alpha = 0.88f))
             drawArc(
-                color = Color(0x334ADE80),
+                color = tint.copy(alpha = 0.25f),
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -253,7 +390,7 @@ private fun ActiveBuffTimerChip(
                 style = Stroke(width = strokeW)
             )
             drawArc(
-                color = Color(0xFF4ADE80),
+                color = tint,
                 startAngle = -90f,
                 sweepAngle = progress.coerceIn(0f, 1f) * 360f,
                 useCenter = false,
@@ -272,8 +409,7 @@ private fun ActiveBuffTimerChip(
 }
 
 /**
- * 3. Top-Right dark rectangular Coin Counter pill + Square semi-transparent radar Mini-Map
- * with green player dot and white/red pickup & enemy dots.
+ * 3. Top-Right beveled slate-blue Coin Counter pill + Square radar Mini-Map
  */
 @Composable
 fun TopRightCoinAndSquareRadar(
@@ -284,19 +420,22 @@ fun TopRightCoinAndSquareRadar(
     onPauseClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val clickSfx = LocalClickSound.current
     Column(
         modifier = modifier,
         horizontalAlignment = if (alignStart) Alignment.Start else Alignment.End,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Dark rectangular coin counter bar
         Row(
             modifier = Modifier
                 .widthIn(min = radarSize + 10.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xD8081224))
-                .border(1.5.dp, Color(0x6693C5FD), RoundedCornerShape(8.dp))
-                .clickable(onClick = onPauseClick)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.verticalGradient(listOf(PanelBgTop.copy(alpha = 0.92f), PanelBgBottom.copy(alpha = 0.95f))))
+                .border(1.8.dp, GoldTrim.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                .clickable {
+                    clickSfx()
+                    onPauseClick()
+                }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -307,21 +446,23 @@ fun TopRightCoinAndSquareRadar(
                 text = "%,d".format(totalCoins),
                 fontFamily = PoetsenOneFontFamily,
                 fontSize = 13.sp,
-                color = WarmWhite,
+                color = GoldPrimary,
                 maxLines = 1
             )
         }
 
-        // Semi-transparent dark SQUARE radar directly below coin counter
         val arenaR = max(400f, hud.arenaRadius)
         val minimap = hud.minimap
         Box(
             modifier = Modifier
                 .size(radarSize)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xB0071121))
-                .border(1.5.dp, Color(0x6693C5FD), RoundedCornerShape(8.dp))
-                .clickable(onClick = onPauseClick)
+                .clip(RoundedCornerShape(10.dp))
+                .background(WellBg.copy(alpha = 0.78f))
+                .border(1.8.dp, BevelRimHighlight.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                .clickable {
+                    clickSfx()
+                    onPauseClick()
+                }
                 .testTag("hud_pause_button"),
             contentAlignment = Alignment.Center
         ) {
@@ -331,33 +472,49 @@ fun TopRightCoinAndSquareRadar(
                 val mapR = size.minDimension * 0.46f
                 fun toMap(v: Float): Float = (v.coerceIn(-arenaR, arenaR) / arenaR) * mapR
 
-                // Subtle crosshair grid
+                // Player-centered infinite radar grid + range ring
                 drawLine(Color(0x2894A3B8), Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 1f)
                 drawLine(Color(0x2894A3B8), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 1f)
+                drawCircle(
+                    color = TealAccent.copy(alpha = 0.22f),
+                    radius = mapR * 0.65f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1f)
+                )
 
+                // Dots are already relative to the local player (0, 0)
                 for (d in minimap.dots) {
                     val dx = cx + toMap(d.x)
                     val dy = cy + toMap(d.y)
                     when (d.kind) {
                         "pickup" -> drawCircle(Color.White.copy(alpha = 0.62f), radius = 1.6f, center = Offset(dx, dy))
-                        "friend" -> drawCircle(Color(0xFF4ADE80), radius = 2.8f, center = Offset(dx, dy))
-                        else -> drawCircle(Color(0xFFEF4444), radius = if (d.isKing) 3.4f else 2.5f, center = Offset(dx, dy))
+                        "friend" -> drawCircle(TealAccent, radius = 2.8f, center = Offset(dx, dy))
+                        else -> drawCircle(RoseDanger, radius = if (d.isKing) 3.4f else 2.5f, center = Offset(dx, dy))
                     }
                 }
 
-                // Green dot for player's current position
+                // Local player always centered at exact middle of the endless radar
                 if (minimap.localAlive) {
-                    val lx = cx + toMap(minimap.localX)
-                    val ly = cy + toMap(minimap.localY)
-                    drawCircle(Color(0xFF4ADE80).copy(alpha = 0.45f), radius = 6.2f, center = Offset(lx, ly))
-                    drawCircle(Color(0xFF22C55E), radius = 3.6f, center = Offset(lx, ly))
+                    drawCircle(EmeraldTop.copy(alpha = 0.45f), radius = 6.2f, center = Offset(cx, cy))
+                    drawCircle(EmeraldTop, radius = 3.6f, center = Offset(cx, cy))
                 }
             }
+
+            Text(
+                text = "∞",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Black,
+                fontSize = 11.sp,
+                color = TealAccent.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 4.dp, bottom = 1.dp)
+            )
 
             Icon(
                 imageVector = Icons.Rounded.Pause,
                 contentDescription = "Pause",
-                tint = WarmWhite.copy(alpha = 0.68f),
+                tint = GoldPrimary.copy(alpha = 0.85f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(3.dp)
@@ -368,30 +525,42 @@ fun TopRightCoinAndSquareRadar(
 }
 
 /**
- * 4. Bottom-Center Power-Up Dock: 3 dark glossy blue circular buttons
- * (Magnet, Speed/Dash, Zoom-Out) with light-blue icons and white count badges.
+ * 4. Bottom-Center Power-Up Dock: glossy beveled slate-blue circular buttons
+ * (Shield, Magnet, Speed, Zoom-Out) with crisp gold/teal borders and count badges.
  */
 @Composable
 fun BottomPowerUpDock(
     chargesMagnet: Int,
     chargesSpeed: Int,
     chargesZoom: Int,
+    chargesShield: Int = 1,
     magnetActive: Boolean,
     speedActive: Boolean,
     zoomActive: Boolean,
+    shieldActive: Boolean = false,
     onActivate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PowerUpCircleButton(
+            icon = Icons.Rounded.Shield,
+            contentDesc = "Defense Shield",
+            count = chargesShield,
+            active = shieldActive,
+            tint = EmeraldTop,
+            tag = "powerup_shield_button",
+            onClick = { onActivate("shield") }
+        )
         PowerUpCircleButton(
             icon = Icons.Rounded.Attractions,
             contentDesc = "Magnet",
             count = chargesMagnet,
             active = magnetActive,
+            tint = RoseDanger,
             tag = "powerup_magnet_button",
             onClick = { onActivate("magnet") }
         )
@@ -400,6 +569,7 @@ fun BottomPowerUpDock(
             contentDesc = "Speed Boost",
             count = chargesSpeed,
             active = speedActive,
+            tint = GoldPrimary,
             tag = "powerup_speed_button",
             onClick = { onActivate("speed") }
         )
@@ -408,6 +578,7 @@ fun BottomPowerUpDock(
             contentDesc = "Camera Zoom-Out",
             count = chargesZoom,
             active = zoomActive,
+            tint = TealAccent,
             tag = "powerup_zoom_button",
             onClick = { onActivate("zoom") }
         )
@@ -420,6 +591,7 @@ private fun PowerUpCircleButton(
     contentDesc: String,
     count: Int,
     active: Boolean,
+    tint: Color,
     tag: String,
     onClick: () -> Unit
 ) {
@@ -435,7 +607,7 @@ private fun PowerUpCircleButton(
             modifier = Modifier
                 .size(48.dp)
                 .align(Alignment.Center)
-                .shadow(5.dp, CircleShape)
+                .shadow(6.dp, CircleShape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
                 .testTag(tag)
         ) {
             Box(
@@ -444,13 +616,13 @@ private fun PowerUpCircleButton(
                     .clip(CircleShape)
                     .background(
                         Brush.verticalGradient(
-                            if (active) listOf(Color(0xFF22C55E), Color(0xFF14532D))
-                            else listOf(Color(0xFF1D4CA8), Color(0xFF0A204C))
+                            if (active) listOf(EmeraldTop, EmeraldBottom)
+                            else listOf(PanelBgTop, PanelBgBottom)
                         )
                     )
                     .border(
-                        2.dp,
-                        if (active) Color(0xFF86EFAC) else Color(0xFF60A5FA),
+                        2.2.dp,
+                        if (active) GoldPrimary else if (count > 0) GoldTrim.copy(alpha = 0.85f) else BevelRimHighlight.copy(alpha = 0.55f),
                         CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -458,20 +630,19 @@ private fun PowerUpCircleButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDesc,
-                    tint = if (active) WarmWhite else Color(0xFF93C5FD),
+                    tint = if (active) EmeraldDarkText else tint,
                     modifier = Modifier.size(23.dp)
                 )
             }
         }
 
-        // Small white count badge on bottom-right
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .size(18.dp)
+                .size(19.dp)
                 .clip(CircleShape)
-                .background(WarmWhite)
-                .border(1.5.dp, Color(0xFF0B1528), CircleShape),
+                .background(if (count > 0) GoldPrimary else WarmWhite)
+                .border(1.8.dp, ComicInk, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -479,43 +650,7 @@ private fun PowerUpCircleButton(
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.Black,
                 fontSize = 10.sp,
-                color = Color(0xFF0B1528),
-                maxLines = 1
-            )
-        }
-    }
-}
-
-/**
- * 5. Floating Piggy Bank / Bonus bubble in the bottom-right corner showing accumulated coins.
- */
-@Composable
-fun FloatingPiggyBankBubble(
-    bonusCoins: Int,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .size(46.dp)
-            .shadow(5.dp, CircleShape)
-            .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(Color(0xFFEC4899), Color(0xFF9D174D))))
-            .border(2.dp, WarmWhite.copy(alpha = 0.85f), CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = Icons.Rounded.Savings,
-                contentDescription = "Piggy Bank Bonus",
-                tint = Color(0xFFFCE7F3),
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "%,d".format(bonusCoins),
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.Black,
-                fontSize = 8.5.sp,
-                color = GoldPrimary,
+                color = ComicInk,
                 maxLines = 1
             )
         }

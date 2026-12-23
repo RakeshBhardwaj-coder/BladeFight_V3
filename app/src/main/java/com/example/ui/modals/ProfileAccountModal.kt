@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,9 +19,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,9 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,10 +55,14 @@ import com.example.ui.theme.*
 fun ProfileAccountModal(
     profile: PlayerProfile,
     atlas: SpriteAtlasManager,
-    onLogin: (String) -> Unit,
+    authLoading: Boolean = false,
+    authError: String? = null,
+    onGoogleSignIn: () -> Unit,
+    onSaveName: (String) -> Unit,
     onLogout: () -> Unit,
     onClose: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val levelState = remember(profile.xp) { ProgressionSystem.computeLevelState(profile.xp) }
     val faceBmp = remember(profile.customFace) {
         atlas.getCustomFaceBitmap(profile.customFace, 180).asImageBitmap()
@@ -68,30 +72,24 @@ fun ProfileAccountModal(
     val focusManager = LocalFocusManager.current
 
     val accentColor by animateColorAsState(
-        targetValue = if (profile.isLoggedIn) EmeraldTop else GoldPrimary,
-        animationSpec = tween(320),
+        targetValue = if (profile.isLoggedIn) TealAccent else GoldPrimary,
+        animationSpec = tween(280),
         label = "account_accent"
     )
-    val accentBottom = if (profile.isLoggedIn) EmeraldBottom else GoldAmber
-    val trimmedDraft = nameDraft.trim()
-    val effectiveName = trimmedDraft.ifEmpty { profile.username }
-    val canSubmit = effectiveName.isNotBlank()
+    val effectiveName = nameDraft.trim().ifEmpty { profile.username }
+    val canSaveName = effectiveName.isNotBlank()
 
-    val submitLogin = {
-        if (canSubmit) {
+    val submitName = {
+        if (canSaveName) {
             focusManager.clearFocus()
-            onLogin(effectiveName)
+            onSaveName(effectiveName)
         }
     }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xD8050811), Color(0xE8080D1A))
-                )
-            )
+            .background(ModalBackdrop)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -103,154 +101,81 @@ fun ProfileAccountModal(
         contentAlignment = Alignment.Center
     ) {
         val isWide = maxWidth >= 560.dp
-        val maxCardWidth = if (isWide) 640.dp else 420.dp
-        val cardShape = RoundedCornerShape(26.dp)
+        val maxCardWidth = if (isWide) 660.dp else 430.dp
 
-        Box(
+        CartoonPanel(
+            goldTrim = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = maxCardWidth)
                 .heightIn(max = maxHeight * 0.94f)
-                .shadow(28.dp, cardShape, ambientColor = Color.Black, spotColor = accentColor.copy(alpha = 0.35f))
-                .clip(cardShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF1B2742), Color(0xFF101829), Color(0xFF0B1120)),
-                        start = Offset(0f, 0f),
-                        end = Offset(900f, 700f)
-                    )
-                )
-                .border(
-                    width = 1.5.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.26f),
-                            accentColor.copy(alpha = 0.40f),
-                            Color.White.copy(alpha = 0.08f)
-                        )
-                    ),
-                    shape = cardShape
-                )
                 .clickable(enabled = false) {}
         ) {
-            // Subtle atmospheric glow + diagonal light sheen backdrop
-            Canvas(modifier = Modifier.matchParentSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.18f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * if (isWide) 0.22f else 0.5f, size.height * 0.16f),
-                        radius = size.maxDimension * 0.55f
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            SkyTop.copy(alpha = 0.10f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.92f, size.height * 0.88f),
-                        radius = size.maxDimension * 0.48f
-                    )
-                )
-                // Fine top hairline bevel
-                drawLine(
-                    color = Color.White.copy(alpha = 0.18f),
-                    start = Offset(28f, 1.5f),
-                    end = Offset(size.width - 28f, 1.5f),
-                    strokeWidth = 2f
+            // Top Beveled Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WellBg.copy(alpha = 0.72f))
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Brush.verticalGradient(listOf(CardOwnedTop, CardBgBottom)))
+                            .border(2.2.dp, GoldTrim, RoundedCornerShape(13.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (profile.isLoggedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        StudioDisplayTitle(
+                            text = strings.fighterAccount,
+                            fontSize = if (isWide) 21.sp else 18.sp,
+                            color = GoldPrimary
+                        )
+                        Text(
+                            text = if (profile.isLoggedIn) strings.googleSignedInSub else strings.guestSub,
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 11.5.sp,
+                            color = MutedSlate,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                StudioCloseButton(
+                    onClick = onClose,
+                    contentDescription = strings.close,
+                    tag = "profile_close_button"
                 )
             }
+
+            HorizontalDivider(thickness = 2.dp, color = GoldTrim.copy(alpha = 0.55f))
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = if (isWide) 22.dp else 18.dp, vertical = if (isWide) 16.dp else 18.dp)
+                    .padding(horizontal = if (isWide) 20.dp else 16.dp, vertical = 16.dp)
             ) {
-                // Header Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(accentColor.copy(alpha = 0.25f), accentColor.copy(alpha = 0.08f))
-                                    )
-                                )
-                                .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (profile.isLoggedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Fighter Account",
-                                fontFamily = GoogleSansFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                color = WarmWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (profile.isLoggedIn) "Profile synced on this device" else "Sign in to claim your arena tag",
-                                fontFamily = DmSansFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 11.5.sp,
-                                color = SubtleSlate,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("profile_close_button")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = MutedSlate,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(if (isWide) 14.dp else 18.dp))
-
                 if (isWide) {
-                    // Landscape / Tablet split showcase layout
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AccountIdentityPanel(
@@ -260,19 +185,13 @@ fun ProfileAccountModal(
                             xpIntoLevel = levelState.xpIntoLevel,
                             xpNeededForNext = levelState.xpNeededForNext,
                             accentColor = accentColor,
-                            accentBottom = accentBottom,
                             modifier = Modifier.weight(1.02f)
                         )
-                        // Subtle vertical hairline divider
                         Box(
                             modifier = Modifier
-                                .width(1.dp)
+                                .width(2.dp)
                                 .height(190.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent)
-                                    )
-                                )
+                                .background(GoldTrim.copy(alpha = 0.25f))
                         )
                         AccountAuthForm(
                             profile = profile,
@@ -281,14 +200,16 @@ fun ProfileAccountModal(
                             isInputFocused = isInputFocused,
                             onFocusChanged = { isInputFocused = it },
                             accentColor = accentColor,
-                            canSubmit = canSubmit,
-                            onSubmit = submitLogin,
+                            authLoading = authLoading,
+                            authError = authError,
+                            canSaveName = canSaveName,
+                            onGoogleSignIn = onGoogleSignIn,
+                            onSaveName = submitName,
                             onLogout = onLogout,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 } else {
-                    // Portrait stacked layout
                     AccountIdentityPanel(
                         profile = profile,
                         faceBmp = faceBmp,
@@ -296,21 +217,11 @@ fun ProfileAccountModal(
                         xpIntoLevel = levelState.xpIntoLevel,
                         xpNeededForNext = levelState.xpNeededForNext,
                         accentColor = accentColor,
-                        accentBottom = accentBottom,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent)
-                                )
-                            )
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 1.5.dp, color = GoldTrim.copy(alpha = 0.28f))
+                    Spacer(Modifier.height(14.dp))
                     AccountAuthForm(
                         profile = profile,
                         nameDraft = nameDraft,
@@ -318,8 +229,11 @@ fun ProfileAccountModal(
                         isInputFocused = isInputFocused,
                         onFocusChanged = { isInputFocused = it },
                         accentColor = accentColor,
-                        canSubmit = canSubmit,
-                        onSubmit = submitLogin,
+                        authLoading = authLoading,
+                        authError = authError,
+                        canSaveName = canSaveName,
+                        onGoogleSignIn = onGoogleSignIn,
+                        onSaveName = submitName,
                         onLogout = onLogout,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -332,14 +246,14 @@ fun ProfileAccountModal(
 @Composable
 private fun AccountIdentityPanel(
     profile: PlayerProfile,
-    faceBmp: androidx.compose.ui.graphics.ImageBitmap,
+    faceBmp: ImageBitmap,
     levelProgressPct: Float,
     xpIntoLevel: Int,
     xpNeededForNext: Int,
     accentColor: Color,
-    accentBottom: Color,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     val targetFraction = (levelProgressPct / 100f).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
         targetValue = targetFraction,
@@ -352,28 +266,15 @@ private fun AccountIdentityPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Avatar Medallion + Level Shield
+        // Avatar Medallion + Overlapping Gold Level Badge
         Box(contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier
-                    .size(92.dp)
+                    .size(84.dp)
+                    .shadow(8.dp, CircleShape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
                     .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(accentColor.copy(alpha = 0.34f), Color.Transparent)
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .size(78.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0E1626))
-                    .border(
-                        width = 3.dp,
-                        brush = Brush.linearGradient(listOf(accentColor, accentBottom, GoldPrimary)),
-                        shape = CircleShape
-                    )
+                    .background(WellBg)
+                    .border(3.dp, accentColor, CircleShape)
                     .padding(3.dp)
             ) {
                 Image(
@@ -384,28 +285,26 @@ private fun AccountIdentityPanel(
                         .clip(CircleShape)
                 )
             }
-            // Level Badge Pill overlapping bottom-right
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 4.dp, y = 2.dp)
-                    .shadow(6.dp, RoundedCornerShape(10.dp))
+                    .offset(x = 6.dp, y = 2.dp)
+                    .shadow(4.dp, RoundedCornerShape(10.dp))
                     .clip(RoundedCornerShape(10.dp))
                     .background(Brush.verticalGradient(listOf(GoldPrimary, GoldAmber)))
-                    .border(2.dp, Color(0xFF0E1626), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .border(2.dp, ComicInk, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Lv. ${profile.accountLevel}",
+                    text = "LV.${profile.accountLevel}",
                     fontFamily = PoetsenOneFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     color = GoldDarkText
                 )
             }
         }
 
-        // Status Pill + Fighter Name
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -413,42 +312,51 @@ private fun AccountIdentityPanel(
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.14f))
-                    .border(1.dp, accentColor.copy(alpha = 0.38f), CircleShape)
+                    .background(WellBg)
+                    .border(1.5.dp, accentColor.copy(alpha = 0.78f), CircleShape)
                     .padding(horizontal = 10.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(accentColor)
                 )
                 Text(
-                    text = if (profile.isLoggedIn) "ONLINE ACCOUNT" else "GUEST MODE",
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    text = if (profile.isLoggedIn) strings.googleAccountBadge else strings.guestModeBadge,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Black,
                     fontSize = 10.sp,
-                    letterSpacing = 0.8.sp,
+                    letterSpacing = 0.6.sp,
                     color = accentColor
                 )
             }
             Text(
-                text = if (profile.isLoggedIn) profile.username else "Guest Fighter",
-                fontFamily = GoogleSansFontFamily,
-                fontWeight = FontWeight.Bold,
+                text = if (profile.isLoggedIn) profile.username else strings.guestFighter,
+                fontFamily = PoetsenOneFontFamily,
                 fontSize = 21.sp,
                 color = WarmWhite,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (profile.isLoggedIn && profile.email.isNotBlank()) {
+                Text(
+                    text = profile.email,
+                    fontFamily = DmSansFontFamily,
+                    fontSize = 11.5.sp,
+                    color = MutedSlate,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
-        // Sleek XP Rail
+        // XP Progress Track
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -456,85 +364,71 @@ private fun AccountIdentityPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "LEVEL PROGRESS",
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    text = strings.levelProgress,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Black,
                     fontSize = 10.sp,
-                    letterSpacing = 0.7.sp,
                     color = SubtleSlate
                 )
                 Text(
                     text = "$xpIntoLevel / $xpNeededForNext XP",
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
-                    color = MutedSlate
+                    color = GoldPrimary
                 )
             }
-            Box(
+            CartoonWell(
+                shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0A101D))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                    .height(14.dp)
             ) {
                 if (animatedFraction > 0.005f) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(animatedFraction.coerceIn(0.05f, 1f))
+                            .fillMaxWidth(animatedFraction.coerceIn(0.06f, 1f))
                             .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(EmeraldBottom, accentColor, GoldPrimary)
-                                )
-                            )
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .align(Alignment.TopCenter)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.45f))
-                        )
-                    }
+                            .background(Brush.horizontalGradient(listOf(TealDeep, TealAccent, GoldPrimary)))
+                    )
                 }
             }
         }
 
-        // Clean Glass Stats Strip (Matches & Kills)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.White.copy(alpha = 0.045f))
-                .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
-                .padding(vertical = 10.dp, horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Stats Strip
+        CartoonCard(
+            goldTrim = false,
+            borderColor = ComicInk,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            AccountStatChip(
-                icon = Icons.Rounded.SportsEsports,
-                iconTint = SkyTop,
-                label = "MATCHES",
-                value = "${profile.matchesPlayed}",
-                modifier = Modifier.weight(1f)
-            )
-            Box(
+            Row(
                 modifier = Modifier
-                    .width(1.dp)
-                    .height(28.dp)
-                    .background(Color.White.copy(alpha = 0.10f))
-            )
-            AccountStatChip(
-                icon = Icons.Rounded.LocalFireDepartment,
-                iconTint = ArcadeOrangeTop,
-                label = "KILLS",
-                value = "${profile.totalKills}",
-                modifier = Modifier.weight(1f)
-            )
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountStatChip(
+                    icon = Icons.Rounded.SportsEsports,
+                    iconTint = TealAccent,
+                    label = strings.matches,
+                    value = "${profile.matchesPlayed}",
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .height(30.dp)
+                        .background(GoldTrim.copy(alpha = 0.35f))
+                )
+                AccountStatChip(
+                    icon = Icons.Rounded.LocalFireDepartment,
+                    iconTint = ArcadeOrangeTop,
+                    label = strings.kills,
+                    value = "${profile.totalKills}",
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -556,24 +450,22 @@ private fun AccountStatChip(
             imageVector = icon,
             contentDescription = null,
             tint = iconTint,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(20.dp)
         )
         Spacer(Modifier.width(7.dp))
         Column {
             Text(
                 text = value,
-                fontFamily = GoogleSansFontFamily,
-                fontWeight = FontWeight.Bold,
+                fontFamily = PoetsenOneFontFamily,
                 fontSize = 16.sp,
                 color = WarmWhite
             )
             Text(
                 text = label,
-                fontFamily = DmSansFontFamily,
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Black,
                 fontSize = 9.5.sp,
-                letterSpacing = 0.6.sp,
-                color = SubtleSlate
+                color = MutedSlate
             )
         }
     }
@@ -587,237 +479,298 @@ private fun AccountAuthForm(
     isInputFocused: Boolean,
     onFocusChanged: (Boolean) -> Unit,
     accentColor: Color,
-    canSubmit: Boolean,
-    onSubmit: () -> Unit,
+    authLoading: Boolean,
+    authError: String?,
+    canSaveName: Boolean,
+    onGoogleSignIn: () -> Unit,
+    onSaveName: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
+    val clickSfx = LocalClickSound.current
     val fieldBorderColor by animateColorAsState(
-        targetValue = if (isInputFocused) accentColor else Color.White.copy(alpha = 0.14f),
+        targetValue = if (isInputFocused) GoldTrim else ComicInk,
         animationSpec = tween(200),
         label = "name_field_border"
     )
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Fighter Name Input
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Fighter Tag field + inline Save icon button
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "FIGHTER TAG",
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    text = strings.fighterTag,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Black,
                     fontSize = 10.5.sp,
-                    letterSpacing = 0.8.sp,
-                    color = MutedSlate
+                    color = GoldPrimary
                 )
                 Text(
                     text = "${nameDraft.length}/18",
-                    fontFamily = DmSansFontFamily,
-                    fontWeight = FontWeight.Medium,
+                    fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.5.sp,
                     color = SubtleSlate
                 )
             }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0A101D))
-                    .border(
-                        width = if (isInputFocused) 1.8.dp else 1.dp,
-                        color = fieldBorderColor,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    .padding(start = 12.dp, end = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AlternateEmail,
-                    contentDescription = null,
-                    tint = if (isInputFocused) accentColor else SubtleSlate,
-                    modifier = Modifier.size(19.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
+                CartoonWell(
+                    shape = RoundedCornerShape(14.dp),
+                    borderColor = fieldBorderColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    if (nameDraft.isEmpty()) {
-                        Text(
-                            text = "Enter your fighter name",
-                            fontFamily = DmSansFontFamily,
-                            fontSize = 14.sp,
-                            color = SubtleSlate.copy(alpha = 0.65f)
-                        )
-                    }
-                    BasicTextField(
-                        value = nameDraft,
-                        onValueChange = onNameChange,
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            fontFamily = GoogleSansFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            color = WarmWhite
-                        ),
-                        cursorBrush = SolidColor(accentColor),
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { onFocusChanged(it.isFocused) }
-                            .testTag("profile_name_input")
-                    )
-                }
-                if (nameDraft.isNotEmpty()) {
-                    IconButton(onClick = { onNameChange("") }) {
+                            .fillMaxSize()
+                            .padding(start = 10.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Cancel,
-                            contentDescription = "Clear name",
-                            tint = SubtleSlate.copy(alpha = 0.7f),
+                            imageVector = Icons.Rounded.AlternateEmail,
+                            contentDescription = null,
+                            tint = if (isInputFocused) GoldPrimary else TealAccent,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(Modifier.width(7.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (nameDraft.isEmpty()) {
+                                Text(
+                                    text = strings.enterFighterName,
+                                    fontFamily = PoetsenOneFontFamily,
+                                    fontSize = 12.5.sp,
+                                    color = SubtleSlate,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = nameDraft,
+                                onValueChange = onNameChange,
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontFamily = OswaldFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.5.sp,
+                                    color = WarmWhite
+                                ),
+                                cursorBrush = SolidColor(accentColor),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { onSaveName() }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { onFocusChanged(it.isFocused) }
+                                    .testTag("profile_name_input")
+                            )
+                        }
+                        if (nameDraft.isNotEmpty()) {
+                            IconButton(onClick = {
+                                clickSfx()
+                                onNameChange("")
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = "Clear",
+                                    tint = MutedSlate,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
                     }
                 }
+                ArcadeIconButton(
+                    icon = Icons.Rounded.Check,
+                    contentDescription = strings.saveFighterTag,
+                    onClick = onSaveName,
+                    enabled = canSaveName,
+                    bgColor = if (canSaveName) TealDeep else CardBg,
+                    tint = if (canSaveName) WarmWhite else SubtleSlate,
+                    borderColor = if (canSaveName) GoldTrim else ComicInk,
+                    tag = "profile_save_name_button"
+                )
             }
         }
 
-        // Primary Sign In / Save CTA
-        val primaryTop = if (canSubmit) EmeraldTop else Color(0xFF334155)
-        val primaryBottom = if (canSubmit) Color(0xFF059669) else Color(0xFF1E293B)
-        Surface(
-            onClick = onSubmit,
-            enabled = canSubmit,
-            shape = RoundedCornerShape(14.dp),
-            color = Color.Transparent,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .shadow(
-                    elevation = if (canSubmit) 10.dp else 0.dp,
-                    shape = RoundedCornerShape(14.dp),
-                    ambientColor = EmeraldBottom,
-                    spotColor = EmeraldTop.copy(alpha = 0.45f)
-                )
-                .tutorialTarget("profile_login_button")
-                .testTag("profile_login_button")
-        ) {
-            Box(
+        // Inline Google Sign-In Error Banner
+        if (!authError.isNullOrBlank()) {
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(primaryTop, primaryBottom)))
-                    .border(
-                        width = 1.dp,
-                        color = if (canSubmit) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(14.dp)
-                    ),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CrimsonBottom.copy(alpha = 0.25f))
+                    .border(1.5.dp, RoseDanger.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                // Soft upper gloss
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(22.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.22f), Color.Transparent)
-                            )
-                        )
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = RoseDanger,
+                    modifier = Modifier.size(16.dp)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = if (profile.isLoggedIn) Icons.Rounded.CheckCircle else Icons.Rounded.Login,
-                        contentDescription = null,
-                        tint = if (canSubmit) Color(0xFF022C22) else SubtleSlate,
-                        modifier = Modifier.size(19.dp)
+                Text(
+                    text = authError,
+                    fontFamily = DmSansFontFamily,
+                    fontSize = 11.5.sp,
+                    color = WarmWhite,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (!profile.isLoggedIn) {
+            // Primary Google Sign-In Button
+            ArcadeButton(
+                onClick = onGoogleSignIn,
+                enabled = !authLoading,
+                topColor = Color(0xFFFFFFFF),
+                bottomColor = Color(0xFFE2E8F0),
+                borderColor = GoldTrim,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .tutorialTarget("profile_login_button")
+                    .testTag("profile_login_button")
+            ) {
+                if (authLoading) {
+                    CircularProgressIndicator(
+                        color = ComicInk,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (profile.isLoggedIn) "Save & Stay Signed In" else "Sign In as Fighter",
-                        fontFamily = DmSansFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = if (canSubmit) Color(0xFF022C22) else SubtleSlate
+                        text = strings.signingIn,
+                        fontFamily = PoetsenOneFontFamily,
+                        fontSize = 14.sp,
+                        color = ComicInk,
+                        maxLines = 1
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF4285F4)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "G",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp,
+                            color = Color.White
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = strings.signInWithGoogle,
+                        fontFamily = PoetsenOneFontFamily,
+                        fontSize = 14.sp,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (!profile.loginBonusClaimed) {
-                        Box(
+                        Spacer(Modifier.width(7.dp))
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(GoldPrimary)
-                                .border(1.5.dp, Color(0xFF022C22), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .border(1.5.dp, ComicInk, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            GoldCoinDot(size = 11.dp)
                             Text(
                                 text = "+${PlayerProfile.LOGIN_BONUS_COINS}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 color = GoldDarkText
                             )
                         }
                     }
                 }
             }
+        } else {
+            // Verified Google Signed-In Banner
+            ArcadeButton(
+                onClick = onSaveName,
+                enabled = canSaveName && !authLoading,
+                topColor = EmeraldTop,
+                bottomColor = EmeraldBottom,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .tutorialTarget("profile_login_button")
+                    .testTag("profile_login_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VerifiedUser,
+                    contentDescription = null,
+                    tint = EmeraldDarkText,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = strings.saveFighterTag,
+                    fontFamily = PoetsenOneFontFamily,
+                    fontSize = 14.sp,
+                    color = EmeraldDarkText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
-        // Secondary Log Out Control (Refined outlined pill — never cheap flat gray)
-        Surface(
+        // Sign Out Button
+        ArcadeButton(
             onClick = onLogout,
-            enabled = profile.isLoggedIn,
-            shape = RoundedCornerShape(14.dp),
-            color = Color.Transparent,
+            enabled = profile.isLoggedIn && !authLoading,
+            topColor = if (profile.isLoggedIn) CrimsonTop else CardBg,
+            bottomColor = if (profile.isLoggedIn) CrimsonBottom else WellBg,
+            tag = "profile_logout_button",
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .testTag("profile_logout_button")
         ) {
-            val roseAlpha = if (profile.isLoggedIn) 0.14f else 0.04f
-            val borderAlpha = if (profile.isLoggedIn) 0.42f else 0.10f
-            val contentColor = if (profile.isLoggedIn) RoseDanger else SubtleSlate.copy(alpha = 0.55f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(RoseDanger.copy(alpha = roseAlpha))
-                    .border(
-                        width = 1.dp,
-                        color = if (profile.isLoggedIn) RoseDanger.copy(alpha = borderAlpha) else Color.White.copy(alpha = borderAlpha),
-                        shape = RoundedCornerShape(14.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Logout,
-                        contentDescription = null,
-                        tint = contentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (profile.isLoggedIn) "Log Out to Guest" else "Currently in Guest Mode",
-                        fontFamily = DmSansFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = contentColor
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.Logout,
+                contentDescription = null,
+                tint = if (profile.isLoggedIn) WarmWhite else SubtleSlate,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = if (profile.isLoggedIn) strings.signOut else strings.currentlyGuest,
+                fontFamily = PoetsenOneFontFamily,
+                fontSize = 13.5.sp,
+                color = if (profile.isLoggedIn) WarmWhite else SubtleSlate,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

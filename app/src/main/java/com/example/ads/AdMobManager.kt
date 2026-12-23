@@ -23,6 +23,9 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import kotlinx.coroutines.CoroutineScope
@@ -36,12 +39,15 @@ import kotlinx.coroutines.withContext
 
 data class AdStatusUiState(
     val initialized: Boolean = false,
+    val adShowing: Boolean = false,
     val rewardedReady: Boolean = false,
     val rewardedLoading: Boolean = false,
     val swordRewardedReady: Boolean = false,
     val swordRewardedLoading: Boolean = false,
     val arenaRewardedReady: Boolean = false,
-    val arenaRewardedLoading: Boolean = false
+    val arenaRewardedLoading: Boolean = false,
+    val respawnAdReady: Boolean = false,
+    val respawnAdLoading: Boolean = false
 )
 
 private enum class RewardedSlot {
@@ -58,7 +64,25 @@ class AdMobManager(private val appContext: Context) {
         const val PLAYER_REWARDED_250_COINS_ID = "ca-app-pub-4868529078599636/1922851403"
         const val SWORD_REWARDED_ID = "ca-app-pub-4868529078599636/3293600790"
         const val ARENA_REWARDED_ID = "ca-app-pub-4868529078599636/4163508534"
+        const val RESPAWN_AD_UNIT_ID = "ca-app-pub-4868529078599636/2661218003"
         const val REWARD_COINS_AMOUNT = 250
+        private const val MIN_AD_COOLDOWN_MS = 5_000L
+
+        /**
+         * Global Google Mobile Ads request configuration restricted to
+         * child-directed, under-age-of-consent, and G-rated family-safe content.
+         */
+        fun buildFamilyRequestConfiguration(): RequestConfiguration {
+            return RequestConfiguration.Builder()
+                .setTagForChildDirectedTreatment(RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_TRUE)
+                .setTagForUnderAgeOfConsent(RequestConfiguration.TAG_FOR_UNDER_AGE_OF_CONSENT_TRUE)
+                .setMaxAdContentRating(RequestConfiguration.MAX_AD_CONTENT_RATING_G)
+                .build()
+        }
+
+        fun buildFamilyAdRequest(): AdRequest {
+            return AdRequest.Builder().build()
+        }
     }
 
     private val adScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -67,20 +91,25 @@ class AdMobManager(private val appContext: Context) {
 
     private val rewardedAds = mutableMapOf<RewardedSlot, RewardedAd?>()
     private val loadingSlots = mutableSetOf<RewardedSlot>()
+    private var respawnInterstitialAd: InterstitialAd? = null
+    private var respawnInterstitialLoading = false
     private var initStarted = false
+    @Volatile private var isShowingAd = false
+    @Volatile private var lastAdDismissedAtMs = 0L
 
     fun initialize() {
         if (initStarted) return
         initStarted = true
         adScope.launch {
             try {
+                // Must apply family/child-directed config before initializing MobileAds
+                MobileAds.setRequestConfiguration(buildFamilyRequestConfiguration())
                 MobileAds.initialize(appContext) {
                     _state.value = _state.value.copy(initialized = true)
                     adScope.launch {
                         withContext(Dispatchers.Main) {
+                            // Limit preloading to a single primary ad at a time
                             loadRewardedAd()
-                            loadSwordRewardedAd()
-                            loadArenaRewardedAd()
                         }
                     }
                 }
@@ -102,6 +131,38 @@ class AdMobManager(private val appContext: Context) {
         loadRewardedSlot(RewardedSlot.ARENA, ARENA_REWARDED_ID)
     }
 
+    fun loadRespawnAd() {
+        if (isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || respawnInterstitialAd != null) {
+            return
+        }
+        respawnInterstitialLoading = true
+        _state.value = _state.value.copy(respawnAdReady = false, respawnAdLoading = true)
+        try {
+            InterstitialAd.load(
+                appContext,
+                RESPAWN_AD_UNIT_ID,
+                buildFamilyAdRequest(),
+                object : InterstitialAdLoadCallback() {
+                    override fun onAdLoaded(ad: InterstitialAd) {
+                        respawnInterstitialAd = ad
+                        respawnInterstitialLoading = false
+                        _state.value = _state.value.copy(respawnAdReady = true, respawnAdLoading = false)
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        respawnInterstitialAd = null
+                        respawnInterstitialLoading = false
+                        _state.value = _state.value.copy(respawnAdReady = false, respawnAdLoading = false)
+                        Log.d(TAG, "RESPAWN interstitial failed to load: ${error.message}")
+                    }
+                }
+            )
+        } catch (_: Throwable) {
+            respawnInterstitialLoading = false
+            _state.value = _state.value.copy(respawnAdReady = false, respawnAdLoading = false)
+        }
+    }
+
     private fun updateSlotState(slot: RewardedSlot, ready: Boolean, loading: Boolean) {
         val cur = _state.value
         _state.value = when (slot) {
@@ -111,15 +172,27 @@ class AdMobManager(private val appContext: Context) {
         }
     }
 
+    private fun setAdShowing(showing: Boolean) {
+        isShowingAd = showing
+        _state.value = _state.value.copy(adShowing = showing)
+    }
+
+    private fun remainingCooldownSeconds(): Int {
+        val elapsed = System.currentTimeMillis() - lastAdDismissedAtMs
+        if (lastAdDismissedAtMs <= 0L || elapsed >= MIN_AD_COOLDOWN_MS) return 0
+        return (((MIN_AD_COOLDOWN_MS - elapsed) + 999L) / 1000L).toInt().coerceAtLeast(1)
+    }
+
     private fun loadRewardedSlot(slot: RewardedSlot, adUnitId: String) {
-        if (slot in loadingSlots || rewardedAds[slot] != null) return
+        // Strictly limit to one ad request in flight at a time and never load while an ad is showing
+        if (isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || rewardedAds[slot] != null) return
         loadingSlots.add(slot)
         updateSlotState(slot, ready = false, loading = true)
         try {
             RewardedAd.load(
                 appContext,
                 adUnitId,
-                AdRequest.Builder().build(),
+                buildFamilyAdRequest(),
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
                         rewardedAds[slot] = ad
@@ -146,7 +219,8 @@ class AdMobManager(private val appContext: Context) {
         onBeforeShow: () -> Unit = {},
         onAfterDismiss: () -> Unit = {},
         onUserEarnedCoins: (Int) -> Unit,
-        onAdNotReady: () -> Unit
+        onAdNotReady: () -> Unit,
+        onBlocked: (String) -> Unit = {}
     ) {
         showRewardedSlot(
             slot = RewardedSlot.COINS,
@@ -158,7 +232,8 @@ class AdMobManager(private val appContext: Context) {
                 val amount = if (rawAmount > 0) rawAmount else REWARD_COINS_AMOUNT
                 onUserEarnedCoins(amount)
             },
-            onAdNotReady = onAdNotReady
+            onAdNotReady = onAdNotReady,
+            onBlocked = onBlocked
         )
     }
 
@@ -167,7 +242,8 @@ class AdMobManager(private val appContext: Context) {
         onBeforeShow: () -> Unit = {},
         onAfterDismiss: () -> Unit = {},
         onUserEarnedReward: () -> Unit,
-        onAdNotReady: () -> Unit
+        onAdNotReady: () -> Unit,
+        onBlocked: (String) -> Unit = {}
     ) {
         showRewardedSlot(
             slot = RewardedSlot.SWORD,
@@ -176,7 +252,8 @@ class AdMobManager(private val appContext: Context) {
             onBeforeShow = onBeforeShow,
             onAfterDismiss = onAfterDismiss,
             onRewardEarned = { onUserEarnedReward() },
-            onAdNotReady = onAdNotReady
+            onAdNotReady = onAdNotReady,
+            onBlocked = onBlocked
         )
     }
 
@@ -185,7 +262,8 @@ class AdMobManager(private val appContext: Context) {
         onBeforeShow: () -> Unit = {},
         onAfterDismiss: () -> Unit = {},
         onUserEarnedReward: () -> Unit,
-        onAdNotReady: () -> Unit
+        onAdNotReady: () -> Unit,
+        onBlocked: (String) -> Unit = {}
     ) {
         showRewardedSlot(
             slot = RewardedSlot.ARENA,
@@ -194,8 +272,65 @@ class AdMobManager(private val appContext: Context) {
             onBeforeShow = onBeforeShow,
             onAfterDismiss = onAfterDismiss,
             onRewardEarned = { onUserEarnedReward() },
-            onAdNotReady = onAdNotReady
+            onAdNotReady = onAdNotReady,
+            onBlocked = onBlocked
         )
+    }
+
+    fun showRespawnAd(
+        activity: Activity?,
+        onBeforeShow: () -> Unit = {},
+        onAfterDismiss: () -> Unit = {},
+        onAdNotReady: () -> Unit = {},
+        onBlocked: (String) -> Unit = {}
+    ) {
+        if (isShowingAd) {
+            onBlocked("An ad is already playing.")
+            return
+        }
+        val waitSec = remainingCooldownSeconds()
+        if (waitSec > 0) {
+            onBlocked("Please wait ${waitSec}s before the next ad.")
+            return
+        }
+
+        val interstitial = respawnInterstitialAd
+        if (activity == null || interstitial == null) {
+            loadRespawnAd()
+            onAdNotReady()
+            return
+        }
+
+        respawnInterstitialAd = null
+        _state.value = _state.value.copy(respawnAdReady = false, respawnAdLoading = false)
+        setAdShowing(true)
+        onBeforeShow()
+
+        interstitial.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
+                onAfterDismiss()
+                loadRespawnAd()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
+                onAdNotReady()
+                onAfterDismiss()
+                loadRespawnAd()
+            }
+        }
+
+        try {
+            interstitial.show(activity)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to show respawn interstitial ad: ${t.message}")
+            setAdShowing(false)
+            onAdNotReady()
+            onAfterDismiss()
+        }
     }
 
     private fun showRewardedSlot(
@@ -205,8 +340,20 @@ class AdMobManager(private val appContext: Context) {
         onBeforeShow: () -> Unit,
         onAfterDismiss: () -> Unit,
         onRewardEarned: (Int) -> Unit,
-        onAdNotReady: () -> Unit
+        onAdNotReady: () -> Unit,
+        onBlocked: (String) -> Unit
     ) {
+        // Strictly enforce one ad at a time (no overlapping or stacked ads)
+        if (isShowingAd) {
+            onBlocked("An ad is already playing.")
+            return
+        }
+        val waitSec = remainingCooldownSeconds()
+        if (waitSec > 0) {
+            onBlocked("Please wait ${waitSec}s before the next ad.")
+            return
+        }
+
         val ad = rewardedAds[slot]
         if (activity == null || ad == null) {
             loadRewardedSlot(slot, adUnitId)
@@ -216,22 +363,34 @@ class AdMobManager(private val appContext: Context) {
 
         rewardedAds[slot] = null
         updateSlotState(slot, ready = false, loading = false)
+        setAdShowing(true)
         onBeforeShow()
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
                 onAfterDismiss()
                 loadRewardedSlot(slot, adUnitId)
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
                 onAfterDismiss()
                 loadRewardedSlot(slot, adUnitId)
             }
         }
 
-        ad.show(activity) { rewardItem ->
-            onRewardEarned(rewardItem.amount)
+        try {
+            ad.show(activity) { rewardItem ->
+                onRewardEarned(rewardItem.amount)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to show rewarded ad: ${t.message}")
+            setAdShowing(false)
+            onAfterDismiss()
+            onAdNotReady()
         }
     }
 }
@@ -255,6 +414,7 @@ fun GameOverBannerAd(modifier: Modifier = Modifier) {
             .heightIn(min = 50.dp),
         factory = { ctx ->
             try {
+                MobileAds.setRequestConfiguration(AdMobManager.buildFamilyRequestConfiguration())
                 AdView(ctx).apply {
                     setAdSize(AdSize.BANNER)
                     adUnitId = AdMobManager.GAME_OVER_BANNER_ID
@@ -263,7 +423,7 @@ fun GameOverBannerAd(modifier: Modifier = Modifier) {
                             Log.d("BladeFightAds", "GameOver banner load failed: ${error.message}")
                         }
                     }
-                    loadAd(AdRequest.Builder().build())
+                    loadAd(AdMobManager.buildFamilyAdRequest())
                     adViewRef = this
                 }
             } catch (t: Throwable) {

@@ -57,8 +57,7 @@ fun RoomModal(
 ) {
     val isBluetoothMode = initialTab == "bluetooth"
     var tab by remember(initialTab) { mutableStateOf(if (isBluetoothMode) "bluetooth" else if (initialTab == "join") "join" else "create") }
-    var allyBots by remember { mutableIntStateOf(2) }
-    var onlineFriendsOnly by remember { mutableStateOf(true) }
+    var selectedPlayers by remember { mutableIntStateOf(2) }
     var codeInput by remember { mutableStateOf("") }
     val generatedCode = remember { (1..6).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("") }
 
@@ -171,41 +170,7 @@ fun RoomModal(
                                     }
                                 }
 
-                                // Friends Only Toggle for Local Play (no random bots)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(WellBg)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        .testTag("bt_friends_only_row"),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Rounded.Group, contentDescription = null, tint = EmeraldTop, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = if (btState.friendsOnly) "Friends Only (No Bots)" else "Friends + Bots",
-                                            fontFamily = PoetsenOneFontFamily,
-                                            fontSize = 12.5.sp,
-                                            color = WarmWhite,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Switch(
-                                        checked = btState.friendsOnly,
-                                        onCheckedChange = onSetFriendsOnly,
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = EmeraldDarkText,
-                                            checkedTrackColor = EmeraldTop
-                                        ),
-                                        modifier = Modifier.testTag("bt_friends_only_switch")
-                                    )
-                                }
+                                // Nearby Bluetooth Duo uses friend-room rules without random bots
 
                                 if (btState.connectionState == BtConnectionState.CONNECTED) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -295,70 +260,44 @@ fun RoomModal(
             }
 
             "create" -> {
-                CartoonCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Room Code: $generatedCode", fontFamily = JetBrainsMonoFamily, fontSize = 17.sp, fontWeight = FontWeight.Black, color = GoldPrimary)
-                        Text("Select Allied Squadmates:", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MutedSlate)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1, 2, 3, 4).forEach { count ->
-                                ArcadeButton(
-                                    onClick = { allyBots = count },
-                                    topColor = if (allyBots == count) ArcadeOrangeTop else WellBg,
-                                    bottomColor = if (allyBots == count) ArcadeOrangeBottom else WellBg,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("$count", fontFamily = JetBrainsMonoFamily, fontSize = 15.sp, color = WarmWhite)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CartoonCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Room Code: $generatedCode", fontFamily = JetBrainsMonoFamily, fontSize = 17.sp, fontWeight = FontWeight.Black, color = GoldPrimary)
+                            Text("Select Players (1 - 4):", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MutedSlate)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(1, 2, 3, 4).forEach { count ->
+                                    ArcadeButton(
+                                        onClick = { selectedPlayers = count },
+                                        topColor = if (selectedPlayers == count) ArcadeOrangeTop else WellBg,
+                                        bottomColor = if (selectedPlayers == count) ArcadeOrangeBottom else WellBg,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("$count", fontFamily = JetBrainsMonoFamily, fontSize = 15.sp, color = WarmWhite)
+                                    }
                                 }
                             }
-                        }
-                        // Friends Only Toggle for Online Play (no random enemy bots)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(WellBg)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("online_friends_only_row"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                            ArcadeButton(
+                                onClick = { onStartFriendMatch(selectedPlayers, generatedCode, true) },
+                                topColor = EmeraldTop,
+                                bottomColor = EmeraldBottom,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Rounded.Lock, contentDescription = null, tint = EmeraldTop, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = if (onlineFriendsOnly) "Friends Only (No Random Bots)" else "Friends + Arena Bots",
-                                    fontFamily = PoetsenOneFontFamily,
-                                    fontSize = 12.5.sp,
-                                    color = WarmWhite,
+                                    text = if (selectedPlayers == 1) "Enter Arena (1 Player)" else "Enter Arena ($selectedPlayers Players)",
+                                    fontFamily = FredokaFontFamily,
+                                    fontSize = 14.5.sp,
+                                    color = EmeraldDarkText,
                                     maxLines = 1
                                 )
                             }
-                            Switch(
-                                checked = onlineFriendsOnly,
-                                onCheckedChange = { onlineFriendsOnly = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = EmeraldDarkText,
-                                    checkedTrackColor = EmeraldTop
-                                ),
-                                modifier = Modifier.testTag("online_friends_only_switch")
-                            )
-                        }
-                        ArcadeButton(
-                            onClick = { onStartFriendMatch(allyBots, generatedCode, onlineFriendsOnly) },
-                            topColor = EmeraldTop,
-                            bottomColor = EmeraldBottom,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = if (onlineFriendsOnly) "Launch Friends Only ($allyBots Allies)" else "Launch Squad Arena ($allyBots Allies)",
-                                fontFamily = FredokaFontFamily,
-                                fontSize = 14.5.sp,
-                                color = EmeraldDarkText,
-                                maxLines = 1
-                            )
                         }
                     }
                 }
@@ -366,7 +305,11 @@ fun RoomModal(
 
             else -> {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CartoonCard(modifier = Modifier.fillMaxWidth()) {
@@ -384,7 +327,7 @@ fun RoomModal(
                                     )
                                 }
                                 ArcadeButton(
-                                    onClick = { onStartFriendMatch(1, codeInput.ifBlank { generatedCode }, onlineFriendsOnly) },
+                                    onClick = { onStartFriendMatch(selectedPlayers, codeInput.ifBlank { generatedCode }, true) },
                                     topColor = SkyTop,
                                     bottomColor = SkyBottom
                                 ) {
@@ -415,17 +358,15 @@ fun RoomModal(
                             )
                         }
                     } else {
-                        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(openRooms, key = { it.roomId }) { room ->
-                                CartoonCard(modifier = Modifier.fillMaxWidth()) {
-                                    Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column {
-                                            Text("${room.roomCode} · ${room.mapId}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = WarmWhite)
-                                            Text("${room.clients}/${room.maxClients} Players", fontSize = 12.sp, color = MutedSlate)
-                                        }
-                                        ArcadeButton(onClick = { onStartFriendMatch(1, room.roomCode, onlineFriendsOnly) }) {
-                                            Text("Battle", fontFamily = FredokaFontFamily, fontSize = 13.sp, color = WarmWhite)
-                                        }
+                        openRooms.forEach { room ->
+                            CartoonCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("${room.roomCode} · ${room.mapId}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = WarmWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${room.clients}/${room.maxClients} Players", fontSize = 12.sp, color = MutedSlate)
+                                    }
+                                    ArcadeButton(onClick = { onStartFriendMatch(room.maxClients.coerceIn(1, 4), room.roomCode, true) }) {
+                                        Text("Battle", fontFamily = FredokaFontFamily, fontSize = 13.sp, color = WarmWhite)
                                     }
                                 }
                             }

@@ -128,24 +128,33 @@ data class PlayerProfile(
     val unlockedCharacters: Set<String> = setOf("crimson_knight"),
     val unlockedSkins: Set<String> = setOf("molten_edge"),
     val unlockedMaps: Set<String> = setOf("default_arena"),
-    val selectedTileId: String = "obsidian_grid",
+    val selectedTileId: String = "purple_marble",
     val selectedCoinStyleId: String = "classic_gold",
     val selectedPropId: String = "none_props",
-    val unlockedTiles: Set<String> = setOf("obsidian_grid"),
+    val unlockedTiles: Set<String> = setOf("purple_marble", "teal_marble"),
     val unlockedCoinStyles: Set<String> = setOf("classic_gold"),
     val unlockedProps: Set<String> = setOf("none_props"),
     val unlockedFaces: Set<Int> = FaceCustomizerCatalog.STARTER_UNLOCKED_FACES,
     val unlockedEyes: Set<Int> = FaceCustomizerCatalog.STARTER_UNLOCKED_EYES,
     val unlockedEmojis: Set<Int> = FaceCustomizerCatalog.STARTER_UNLOCKED_EMOJIS,
-    val unlockedTaunts: Set<String> = setOf("better_luck", "too_slow", "blade_win"),
+    val unlockedTaunts: Set<String> = GameCatalog.TAUNT_OPTIONS.map { it.id }.toSet(),
     val unlockedAchievements: Set<String> = emptySet(),
     val newlyUnlockedAchievements: List<AchievementDef> = emptyList(),
     val adProgress: Map<String, Int> = emptyMap(),
     val rewardedWatchCount: Int = 0,
     val swordUpgrades: Map<String, Int> = emptyMap(),
-    val shopUpgrades: Map<String, Int> = mapOf("forge" to 0, "blades" to 0, "boots" to 0, "crit" to 0),
+    val shopUpgrades: Map<String, Int> = mapOf(
+        "boots" to 0,
+        "shield" to 0,
+        "tempo" to 0,
+        "magnet" to 0,
+        "blades" to 0,
+        "forge" to 0
+    ),
     val customFace: CustomFaceConfig = CustomFaceConfig(),
     val deathMessage: String = DEFAULT_DEATH_MESSAGE,
+    val email: String = "",
+    val authProvider: String = "guest",
     val isLoggedIn: Boolean = false,
     val loginBonusClaimed: Boolean = false,
     val tutorialStep: Int = 0,
@@ -156,7 +165,7 @@ data class PlayerProfile(
     val coinTransactions: List<CoinTransaction> = emptyList()
 ) {
     companion object {
-        const val DEFAULT_DEATH_MESSAGE = "Better luck next time!"
+        const val DEFAULT_DEATH_MESSAGE = "Too slow!"
         const val LOGIN_BONUS_COINS = 200
         const val TUTORIAL_PLAY_FIRST_MATCH = 0
         const val TUTORIAL_LOGIN = 1
@@ -632,16 +641,16 @@ object ProgressionSystem {
             xp = raw.xp.coerceAtLeast(0),
             maxBlades = raw.maxBlades.coerceAtLeast(2),
             selectedMap = if (raw.selectedMap in VALID_MAP_IDS) raw.selectedMap else "default_arena",
-            selectedTileId = if (raw.selectedTileId in WorkshopDecorCatalog.VALID_TILE_IDS) raw.selectedTileId else "obsidian_grid",
+            selectedTileId = if (raw.selectedTileId in WorkshopDecorCatalog.VALID_TILE_IDS) raw.selectedTileId else "purple_marble",
             selectedCoinStyleId = if (raw.selectedCoinStyleId in WorkshopDecorCatalog.VALID_COIN_IDS) raw.selectedCoinStyleId else "classic_gold",
             selectedPropId = if (raw.selectedPropId in WorkshopDecorCatalog.VALID_PROP_IDS) raw.selectedPropId else "none_props",
-            unlockedTiles = raw.unlockedTiles + "obsidian_grid",
+            unlockedTiles = raw.unlockedTiles.filter { it in WorkshopDecorCatalog.VALID_TILE_IDS }.toSet() + setOf("purple_marble", "teal_marble"),
             unlockedCoinStyles = raw.unlockedCoinStyles + "classic_gold",
             unlockedProps = raw.unlockedProps + "none_props",
             unlockedFaces = faces,
             unlockedEyes = eyes,
             unlockedEmojis = emojis,
-            unlockedTaunts = raw.unlockedTaunts + setOf("better_luck", "too_slow", "blade_win"),
+            unlockedTaunts = raw.unlockedTaunts + GameCatalog.TAUNT_OPTIONS.map { it.id }.toSet(),
             deathMessage = sanitizeDeathMessage(raw.deathMessage),
             coinTransactions = raw.coinTransactions.take(60)
         )

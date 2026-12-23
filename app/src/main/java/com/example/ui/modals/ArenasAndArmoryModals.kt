@@ -40,7 +40,7 @@ fun ModalFrame(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xC8090D16))
+            .background(ModalBackdrop)
             .clickable(onClick = onClose)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -50,18 +50,19 @@ fun ModalFrame(
         val maxModalH = maxHeight * 0.94f
 
         CartoonPanel(
+            goldTrim = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 680.dp)
                 .heightIn(max = maxModalH)
                 .clickable(enabled = false) {}
         ) {
-            // Header
+            // Unified Beveled Slate-Blue & Gold Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0x66101521))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .background(WellBg.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -72,29 +73,25 @@ fun ModalFrame(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .border(2.dp, ComicInk, RoundedCornerShape(12.dp)),
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(CardOwnedTop, CardBgBottom)))
+                            .border(2.2.dp, GoldTrim, RoundedCornerShape(13.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(24.dp))
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        StudioDisplayTitle(
                             text = title,
-                            fontFamily = FredokaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (isCompact) 19.sp else 21.sp,
-                            color = WarmWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontSize = if (isCompact) 18.sp else 21.sp,
+                            color = GoldPrimary
                         )
                         if (!subtitle.isNullOrBlank()) {
                             Text(
                                 text = subtitle,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = PoetsenOneFontFamily,
+                                fontSize = 11.5.sp,
                                 color = MutedSlate,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -105,29 +102,17 @@ fun ModalFrame(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (coins != null) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(WellBg)
-                                .border(2.dp, ComicInk, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            GoldCoinDot(size = 16.dp)
-                            Text("%,d".format(coins), fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, fontWeight = FontWeight.Black, color = GoldPrimary)
-                        }
+                        StudioCoinPill(coins = coins)
                     }
-                    ArcadeIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                    StudioCloseButton(
                         onClick = onClose,
+                        contentDescription = "Close",
                         tag = "modal_close_button"
                     )
                 }
             }
 
-            HorizontalDivider(thickness = 2.5.dp, color = ComicInk)
+            HorizontalDivider(thickness = 2.dp, color = GoldTrim.copy(alpha = 0.55f))
 
             Column(
                 modifier = Modifier

@@ -116,31 +116,48 @@ fun GameScreen(
                     modifier = Modifier.align(boardAlign)
                 )
 
-                // 2. TOP-CENTER: Quest Box & Active Radial Buff Timers + Kill Gratitude Banner
+                // 2. TOP-CENTER: Quest Box & Active Radial Buff Timers + Clean Kill Banner
                 Column(
                     modifier = Modifier.align(Alignment.TopCenter),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     QuestAndBuffsHeader(
-                        progress = hud.score + hud.coins + hud.bankedCoins,
-                        target = 2200,
+                        progress = hud.coins + hud.bankedCoins,
+                        kills = hud.kills,
                         boostMagnetLeft = hud.boostMagnetLeft,
                         boostSpeedLeft = hud.boostSpeedLeft,
-                        boostZoomLeft = hud.boostZoomLeft
+                        boostZoomLeft = hud.boostZoomLeft,
+                        boostShieldLeft = hud.boostShieldLeft,
+                        boostMaxDuration = hud.boostMaxDuration,
+                        shieldMaxDuration = hud.shieldMaxDuration
                     )
+
+                    if (hud.friendsOnly && hud.aliveCount <= 1 && hud.roomCode != null) {
+                        Text(
+                            text = "Room ${hud.roomCode} · 1/${hud.roomMaxPlayers} Ready",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 11.5.sp,
+                            color = TealAccent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WellBg.copy(alpha = 0.90f))
+                                .border(1.5.dp, TealAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
 
                     if (killConfirm != null && deathSummary == null && lastChance == null) {
                         val accent = when (killConfirm.tier) {
                             "legendary", "king" -> GoldPrimary
-                            "epic" -> Color(0xFFC084FC)
-                            "rare" -> SkyTop
+                            "epic" -> VioletAccent
+                            "rare" -> TealAccent
                             else -> EmeraldTop
                         }
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Brush.horizontalGradient(listOf(Color(0xE80F172A), Color(0xD81E293B), Color(0xE80F172A))))
+                                .background(Brush.horizontalGradient(listOf(WellBg.copy(alpha = 0.94f), PanelBgMid.copy(alpha = 0.92f), WellBg.copy(alpha = 0.94f))))
                                 .border(2.dp, accent, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 14.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -177,27 +194,22 @@ fun GameScreen(
                     modifier = Modifier.align(radarAlign)
                 )
 
-                // 4. BOTTOM-CENTER: 3 Circular Power-Up Dock Buttons (Magnet, Speed, Zoom-Out)
+                // 4. BOTTOM-CENTER: 4 Circular Power-Up Dock Buttons (Shield, Magnet, Speed, Zoom-Out)
                 BottomPowerUpDock(
                     chargesMagnet = hud.chargesMagnet,
                     chargesSpeed = hud.chargesSpeed,
                     chargesZoom = hud.chargesZoom,
+                    chargesShield = hud.chargesShield,
                     magnetActive = hud.boostMagnetLeft > 0f,
                     speedActive = hud.boostSpeedLeft > 0f,
                     zoomActive = hud.boostZoomLeft > 0f,
+                    shieldActive = hud.boostShieldLeft > 0f,
                     onActivate = onActivatePowerUp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 2.dp)
                 )
 
-                // 5. BOTTOM-RIGHT: Floating Piggy Bank / Bonus coin bubble (beside orange joystick)
-                FloatingPiggyBankBubble(
-                    bonusCoins = hud.bankedCoins + hud.coins,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 2.dp, bottom = 2.dp)
-                )
             }
 
             // Subtle compact toast banner (if triggered)
@@ -206,16 +218,16 @@ fun GameScreen(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 6.dp, bottom = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xCC0A1428))
-                        .border(1.5.dp, GoldPrimary, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brush.verticalGradient(listOf(PanelBgTop.copy(alpha = 0.94f), PanelBgBottom.copy(alpha = 0.96f))))
+                        .border(2.dp, GoldTrim, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = banner,
                         fontFamily = DmSansFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = WarmWhite,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

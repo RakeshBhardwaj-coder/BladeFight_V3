@@ -1,5 +1,6 @@
 package com.example.ui.modals
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -8,7 +9,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,10 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.local.LeaderboardEntryEntity
 import com.example.model.*
 import com.example.ui.theme.*
@@ -57,8 +60,9 @@ fun ShopModal(
                 // 1. Coin Section
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     CartoonCard(
-                        bgColor = Color(0xFF23392E),
-                        borderColor = GoldPrimary,
+                        bgColor = CardOwnedTop,
+                        bgColorBottom = CardOwnedBottom,
+                        goldTrim = true,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -74,26 +78,25 @@ fun ShopModal(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(13.dp))
                                         .background(WellBg)
-                                        .border(2.dp, GoldPrimary, RoundedCornerShape(12.dp)),
+                                        .border(2.dp, GoldTrim, RoundedCornerShape(13.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    GoldCoinDot(size = 26.dp)
+                                    GoldCoinDot(size = 28.dp)
                                 }
                                 val nextReward = ProgressionSystem.nextRewardedCoinAmount(profile.rewardedWatchCount)
                                 Column {
                                     Text(
-                                        text = "Coins",
-                                        fontFamily = FredokaFontFamily,
-                                        fontWeight = FontWeight.Bold,
+                                        text = "Free Coin Drop",
+                                        fontFamily = PoetsenOneFontFamily,
                                         fontSize = 16.sp,
                                         color = WarmWhite,
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = "+$nextReward",
+                                        text = "+$nextReward Coins",
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Black,
                                         fontSize = 13.sp,
@@ -121,8 +124,7 @@ fun ShopModal(
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "+$nextAdCoins",
-                                    fontFamily = FredokaFontFamily,
-                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = PoetsenOneFontFamily,
                                     fontSize = 15.sp,
                                     color = GoldDarkText,
                                     maxLines = 1
@@ -139,20 +141,19 @@ fun ShopModal(
                             .fillMaxWidth()
                             .padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FlashOn,
-                            contentDescription = null,
-                            tint = GoldPrimary,
-                            modifier = Modifier.size(18.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.img_ui_bolt_boost),
+                            contentDescription = "Power Boosts",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(24.dp)
                         )
                         Text(
-                            text = "Power Boost",
-                            fontFamily = FredokaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = WarmWhite
+                            text = "Power Boosts",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 16.sp,
+                            color = GoldPrimary
                         )
                     }
                 }
@@ -165,7 +166,8 @@ fun ShopModal(
                     val (statIcon, statTint) = powerBoostVisuals(upg.id)
 
                     CartoonCard(
-                        borderColor = if (isMax) GoldPrimary else ComicInk,
+                        goldTrim = isMax,
+                        borderColor = if (isMax) GoldTrim else ComicInk,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -197,7 +199,7 @@ fun ShopModal(
 
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = upg.name,
@@ -205,6 +207,14 @@ fun ShopModal(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp,
                                         color = WarmWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = powerBoostDesc(upg.id),
+                                        fontFamily = DmSansFontFamily,
+                                        fontSize = 11.sp,
+                                        color = MutedSlate,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -330,10 +340,23 @@ fun ShopModal(
 }
 
 private fun powerBoostVisuals(upgradeId: String): Pair<ImageVector, Color> = when (upgradeId) {
+    "boots" -> Icons.Rounded.DirectionsRun to SkyTop
+    "shield" -> Icons.Rounded.Shield to TealAccent
+    "tempo" -> Icons.Rounded.Timer to GoldPrimary
+    "magnet" -> Icons.Rounded.Attractions to EmeraldTop
+    "blades" -> Icons.Rounded.Hardware to VioletAccent
     "forge" -> Icons.Rounded.LocalFireDepartment to ArcadeOrangeTop
-    "blades" -> Icons.Rounded.Hardware to SkyTop
-    "boots" -> Icons.Rounded.Speed to EmeraldTop
     else -> Icons.Rounded.Bolt to VioletAccent
+}
+
+private fun powerBoostDesc(upgradeId: String): String = when (upgradeId) {
+    "boots" -> "Faster movement speed"
+    "shield" -> "Longer shield protection"
+    "tempo" -> "Longer boosts & fast dash"
+    "magnet" -> "Stronger coin magnet pull"
+    "blades" -> "Extra blades on spawn"
+    "forge" -> "Faster spinning blade ring"
+    else -> "Arena power boost"
 }
 
 @Composable
@@ -366,20 +389,34 @@ fun LeaderboardModal(
             if (rankedPlayers.isEmpty()) {
                 item {
                     CartoonWell(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text(
-                            text = "No online players synced yet. Connect online to see real players ranked by level!",
-                            fontSize = 14.sp,
-                            color = MutedSlate,
-                            modifier = Modifier.padding(20.dp)
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_ui_trophy),
+                                contentDescription = "Leaderboard Trophy",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Text(
+                                text = "No online players synced yet. Connect online to see real players ranked by level!",
+                                fontFamily = PoetsenOneFontFamily,
+                                fontSize = 13.5.sp,
+                                color = MutedSlate
+                            )
+                        }
                     }
                 }
             } else {
                 itemsIndexed(rankedPlayers) { idx, row ->
                     val isWinner = idx == 0
                     CartoonCard(
-                        bgColor = if (isWinner) Color(0xFF312A16) else CardBg,
-                        borderColor = if (isWinner) GoldPrimary else ComicInk,
+                        bgColor = if (isWinner) CardOwnedTop else CardBg,
+                        bgColorBottom = if (isWinner) CardOwnedBottom else CardBgBottom,
+                        goldTrim = isWinner,
+                        borderColor = if (isWinner) GoldTrim else ComicInk,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -394,14 +431,19 @@ fun LeaderboardModal(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isWinner) GoldPrimary else WellBg)
-                                        .border(2.dp, ComicInk, RoundedCornerShape(10.dp)),
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (isWinner) WellBg else WellBg)
+                                        .border(2.dp, if (isWinner) GoldTrim else ComicInk, RoundedCornerShape(11.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isWinner) {
-                                        Icon(Icons.Rounded.EmojiEvents, contentDescription = "Winner", tint = GoldDarkText, modifier = Modifier.size(20.dp))
+                                        Image(
+                                            painter = painterResource(id = R.drawable.img_ui_crown_rank),
+                                            contentDescription = "Winner",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(28.dp)
+                                        )
                                     } else {
                                         Text(
                                             text = "#${idx + 1}",
@@ -415,8 +457,7 @@ fun LeaderboardModal(
                                 Column {
                                     Text(
                                         text = row.playerName,
-                                        fontFamily = FredokaFontFamily,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = PoetsenOneFontFamily,
                                         fontSize = 16.sp,
                                         color = if (isWinner) GoldPrimary else WarmWhite,
                                         maxLines = 1,
@@ -424,11 +465,11 @@ fun LeaderboardModal(
                                     )
                                     if (isWinner) {
                                         Text(
-                                            text = "WINNER",
+                                            text = "CHAMPION",
                                             fontFamily = JetBrainsMonoFamily,
                                             fontWeight = FontWeight.Black,
                                             fontSize = 10.sp,
-                                            color = EmeraldTop
+                                            color = TealAccent
                                         )
                                     }
                                 }
@@ -442,7 +483,7 @@ fun LeaderboardModal(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(WellBg)
-                                        .border(1.5.dp, if (isWinner) GoldPrimary else SkyTop, RoundedCornerShape(8.dp))
+                                        .border(1.5.dp, if (isWinner) GoldTrim else TealAccent, RoundedCornerShape(8.dp))
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text(
@@ -450,7 +491,7 @@ fun LeaderboardModal(
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Black,
                                         fontSize = 13.sp,
-                                        color = if (isWinner) GoldPrimary else SkyTop
+                                        color = if (isWinner) GoldPrimary else TealAccent
                                     )
                                 }
                                 Text(

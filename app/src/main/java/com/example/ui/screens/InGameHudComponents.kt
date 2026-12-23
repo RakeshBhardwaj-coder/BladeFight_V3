@@ -15,10 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +69,8 @@ fun ArenaMinimapCard(
 
                     drawCircle(color = Color(0xFF0B111E), radius = size.minDimension * 0.48f, center = Offset(cx, cy))
                     drawCircle(color = Color(0xFF142238), radius = mapR, center = Offset(cx, cy))
+                    drawLine(Color(0x2894A3B8), Offset(cx, cy - mapR), Offset(cx, cy + mapR), strokeWidth = 1f)
+                    drawLine(Color(0x2894A3B8), Offset(cx - mapR, cy), Offset(cx + mapR, cy), strokeWidth = 1f)
                     drawCircle(
                         color = if (isShrinking) GoldAmber.copy(alpha = 0.65f) else Color(0x5594A3B8),
                         radius = mapR,
@@ -97,10 +102,8 @@ fun ArenaMinimapCard(
                     }
 
                     if (minimap.localAlive) {
-                        val lx = cx + toMap(minimap.localX)
-                        val ly = cy + toMap(minimap.localY)
-                        drawCircle(color = SkyTop.copy(alpha = 0.4f), radius = 8f, center = Offset(lx, ly))
-                        drawCircle(color = Color.White, radius = 4.2f, center = Offset(lx, ly))
+                        drawCircle(color = SkyTop.copy(alpha = 0.4f), radius = 8f, center = Offset(cx, cy))
+                        drawCircle(color = Color.White, radius = 4.2f, center = Offset(cx, cy))
                     }
                 }
 
@@ -161,93 +164,169 @@ fun PauseArenaModal(
     var draftName by remember(playerName) { mutableStateOf(playerName) }
     var savedMsg by remember { mutableStateOf(false) }
 
+    val clickSfx = LocalClickSound.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xC8090D16))
+            .background(ModalBackdrop)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(14.dp)
             .clickable(enabled = false) {},
         contentAlignment = Alignment.Center
     ) {
         CartoonPanel(
+            goldTrim = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 390.dp)
+                .widthIn(max = 430.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Paused",
-                    fontFamily = FredokaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp,
-                    color = WarmWhite
-                )
+                StudioDisplayTitle(text = "Paused", fontSize = 28.sp, color = GoldPrimary)
 
-                // Top actions: Play (Resume) & Watch Ad at the TOP
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArcadeButton(
-                        onClick = onResume,
-                        topColor = EmeraldTop,
-                        bottomColor = EmeraldBottom,
-                        tag = "resume_button",
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(WellBg)
+                            .border(1.8.dp, GoldTrim.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = EmeraldDarkText, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Play", fontFamily = AlfaSlabOneFontFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, color = EmeraldDarkText, maxLines = 1)
+                        Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "Kills: ${hud.kills}",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = WarmWhite,
+                            maxLines = 1
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(WellBg)
+                            .border(1.8.dp, BevelRimHighlight.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Colorize, contentDescription = null, tint = TealAccent, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "Swords: ${hud.formattedSwordCount}",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = GoldPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(52.dp)
+                            .aspectRatio(327f / 152f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                clickSfx()
+                                onResume()
+                            }
+                            .testTag("resume_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = com.example.R.drawable.btn_ui_play),
+                            contentDescription = "Resume Play",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
 
                     ArcadeButton(
                         onClick = onWatchAdCoins,
                         topColor = GoldPrimary,
                         bottomColor = GoldAmber,
+                        horizontalPadding = 18.dp,
                         tag = "pause_watch_ad_button",
                         modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
+                            .height(52.dp)
+                            .widthIn(min = 112.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayCircle, contentDescription = "Watch Ad", tint = GoldDarkText, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("+$nextAdCoins", fontFamily = FredokaFontFamily, fontSize = 15.sp, color = GoldDarkText, maxLines = 1)
+                        Icon(
+                            Icons.Rounded.PlayCircle,
+                            contentDescription = "Watch Ad",
+                            tint = GoldDarkText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "+$nextAdCoins",
+                            fontFamily = AlfaSlabOneFontFamily,
+                            fontSize = 15.sp,
+                            color = GoldDarkText,
+                            maxLines = 1
+                        )
                     }
                 }
 
-                Text(
-                    text = "Kills: ${hud.kills} · Swords: ${hud.formattedSwordCount}",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 13.sp,
-                    color = MutedSlate
-                )
-
-                CartoonCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                CartoonCard(
+                    bgColor = CardBg,
+                    bgColorBottom = CardBgBottom,
+                    borderColor = BevelRimHighlight.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("PLAYER NAME", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = MutedSlate)
-                            if (savedMsg) Text("Saved!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = EmeraldTop)
+                            Text(
+                                "PLAYER NAME",
+                                fontFamily = PoetsenOneFontFamily,
+                                fontSize = 11.sp,
+                                color = TealAccent
+                            )
+                            if (savedMsg) {
+                                Text(
+                                    "Saved!",
+                                    fontFamily = PoetsenOneFontFamily,
+                                    fontSize = 11.sp,
+                                    color = EmeraldTop
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CartoonWell(modifier = Modifier.weight(1f).height(48.dp)) {
+                            CartoonWell(
+                                borderColor = GoldTrim.copy(alpha = 0.7f),
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
                                 BasicTextField(
                                     value = draftName,
                                     onValueChange = { draftName = it.take(16); savedMsg = false },
                                     singleLine = true,
                                     cursorBrush = SolidColor(GoldPrimary),
                                     textStyle = TextStyle(
-                                        fontFamily = GeoFontFamily,
+                                        fontFamily = OswaldFontFamily,
                                         color = WarmWhite,
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 18.sp
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp
                                     ),
                                     modifier = Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(horizontal = 12.dp)
                                 )
@@ -259,63 +338,64 @@ fun PauseArenaModal(
                                         savedMsg = true
                                     }
                                 },
-                                topColor = SkyTop,
-                                bottomColor = SkyBottom,
+                                topColor = TealAccent,
+                                bottomColor = TealDeep,
                                 modifier = Modifier.height(48.dp)
                             ) {
-                                Text("Save", fontFamily = FredokaFontFamily, fontSize = 14.sp, color = WarmWhite)
+                                Text("Save", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite)
                             }
                         }
                     }
                 }
 
-                // Mute & Settings inside Pause Menu
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ArcadeButton(
                         onClick = onToggleMute,
                         topColor = CardBgHover,
-                        bottomColor = CardBg,
+                        bottomColor = CardBgBottom,
+                        borderColor = BevelRimHighlight,
                         tag = "pause_mute_button",
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(
                             if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = null,
-                            tint = if (muted) RoseDanger else ArcadeOrangeTop,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (muted) RoseDanger else GoldPrimary,
+                            modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(5.dp))
-                        Text(if (muted) "Unmute" else "Mute", fontFamily = FredokaFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
+                        Text(if (muted) "Unmute" else "Mute", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
                     }
 
                     ArcadeButton(
                         onClick = onOpenSettings,
                         topColor = CardBgHover,
-                        bottomColor = CardBg,
+                        bottomColor = CardBgBottom,
+                        borderColor = BevelRimHighlight,
                         tag = "pause_settings_button",
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Settings,
                             contentDescription = "Settings",
-                            tint = SkyTop,
-                            modifier = Modifier.size(18.dp)
+                            tint = TealAccent,
+                            modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(5.dp))
-                        Text("Settings", fontFamily = FredokaFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
+                        Text("Settings", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
                     }
                 }
 
                 ArcadeButton(
                     onClick = onLeave,
-                    topColor = Color(0xFF7F1D1D),
-                    bottomColor = RosePanelBg,
+                    topColor = CrimsonTop,
+                    bottomColor = CrimsonBottom,
                     tag = "leave_arena_button",
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = Color(0xFFFECDD3))
+                    Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = WarmWhite)
                     Spacer(Modifier.width(6.dp))
-                    Text("Leave Arena", fontFamily = FredokaFontFamily, fontSize = 15.sp, color = Color(0xFFFECDD3))
+                    Text("Leave Arena", fontFamily = PoetsenOneFontFamily, fontSize = 15.sp, color = WarmWhite)
                 }
             }
         }

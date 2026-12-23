@@ -103,13 +103,19 @@ fun DailyRewardsModal(
             val day7Ready = streakStatus.canClaimToday && streakStatus.currentDay == 7
             CartoonCard(
                 bgColor = when {
-                    day7Ready -> Color(0xFF3E310B)
-                    day7Claimed -> Color(0xFF193529)
-                    else -> Color(0xFF1E293B)
+                    day7Ready -> CardOwnedTop
+                    day7Claimed -> Color(0xFF173D38)
+                    else -> CardBg
                 },
+                bgColorBottom = when {
+                    day7Ready -> CardOwnedBottom
+                    day7Claimed -> Color(0xFF0E2926)
+                    else -> CardBgBottom
+                },
+                goldTrim = day7Ready,
                 borderColor = when {
-                    day7Ready -> GoldPrimary
-                    day7Claimed -> EmeraldTop
+                    day7Ready -> GoldTrim
+                    day7Claimed -> TealAccent
                     else -> ComicInk
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -283,22 +289,29 @@ private fun DailyDayCard(
     val isTodayReady = status.canClaimToday && reward.day == status.currentDay
 
     val isExclusive = reward.kind == DailyRewardKind.EXCLUSIVE_FACE || reward.kind == DailyRewardKind.NEW_FACE
-    val bg = when {
-        isTodayReady -> Color(0xFF3E310B)
-        isClaimed -> Color(0xFF193529)
-        reward.kind != DailyRewardKind.COINS -> Color(0xFF1B2B45)
+    val bgTop = when {
+        isTodayReady -> CardOwnedTop
+        isClaimed -> Color(0xFF173D38)
+        reward.kind != DailyRewardKind.COINS -> CardBgHover
         else -> CardBg
     }
+    val bgBottom = when {
+        isTodayReady -> CardOwnedBottom
+        isClaimed -> Color(0xFF0E2926)
+        else -> CardBgBottom
+    }
     val border = when {
-        isTodayReady -> GoldPrimary
-        isClaimed -> EmeraldTop
-        isExclusive -> SkyTop
+        isTodayReady -> GoldTrim
+        isClaimed -> TealAccent
+        isExclusive -> TealAccent.copy(alpha = 0.85f)
         reward.kind == DailyRewardKind.NEW_SWORD -> ArcadeOrangeTop
         else -> ComicInk
     }
 
     CartoonCard(
-        bgColor = bg,
+        bgColor = bgTop,
+        bgColorBottom = bgBottom,
+        goldTrim = isTodayReady,
         borderColor = border,
         modifier = modifier
     ) {
@@ -315,15 +328,15 @@ private fun DailyDayCard(
             ) {
                 Text(
                     text = "DAY ${reward.day}",
-                    fontFamily = FredokaFontFamily,
+                    fontFamily = PoetsenOneFontFamily,
                     fontSize = 11.sp,
-                    color = if (isTodayReady) GoldPrimary else if (isClaimed) EmeraldTop else MutedSlate
+                    color = if (isTodayReady) GoldPrimary else if (isClaimed) TealAccent else MutedSlate
                 )
                 if (isClaimed) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Claimed",
-                        tint = EmeraldTop,
+                        tint = TealAccent,
                         modifier = Modifier.size(13.dp)
                     )
                 }
@@ -334,7 +347,7 @@ private fun DailyDayCard(
                     .size(46.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(WellBg)
-                    .border(1.5.dp, ComicInk, RoundedCornerShape(10.dp)),
+                    .border(1.5.dp, if (isTodayReady) GoldTrim else ComicInk, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 when (reward.kind) {
@@ -350,21 +363,7 @@ private fun DailyDayCard(
                         modifier = Modifier.size(36.dp),
                         contentScale = ContentScale.Fit
                     )
-                    DailyRewardKind.COINS -> Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(GoldPrimary)
-                            .border(2.dp, GoldDarkText, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "$",
-                            fontFamily = ChangaOneFontFamily,
-                            fontSize = 16.sp,
-                            color = GoldDarkText
-                        )
-                    }
+                    DailyRewardKind.COINS -> GoldCoinDot(size = 30.dp)
                 }
             }
 
@@ -374,7 +373,7 @@ private fun DailyDayCard(
                 fontSize = 14.sp,
                 color = when {
                     isTodayReady -> GoldPrimary
-                    isExclusive -> SkyTop
+                    isExclusive -> TealAccent
                     reward.kind == DailyRewardKind.NEW_SWORD -> ArcadeOrangeTop
                     else -> WarmWhite
                 },

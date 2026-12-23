@@ -12,17 +12,29 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.signInWithGoogle
+import com.example.auth.signOutGoogle
 import com.example.model.ActiveModal
 import com.example.model.ScreenMode
 import com.example.ui.components.LocalRegisterTutorialTarget
@@ -30,7 +42,13 @@ import com.example.ui.components.MenuTutorialOverlay
 import com.example.ui.modals.*
 import com.example.ui.screens.GameScreen
 import com.example.ui.screens.MainMenuScreen
+import com.example.ui.screens.SplashOverlay
+import com.example.ui.theme.AppStringsCatalog
 import com.example.ui.theme.BladeFightTheme
+import com.example.ui.theme.LocalAppStrings
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     private val gameViewModel: GameViewModel by viewModels()
@@ -82,6 +100,46 @@ private fun BladeFightRoot(vm: GameViewModel) {
     val leaderboard by vm.leaderboard.collectAsStateWithLifecycle()
     val transactions by vm.transactions.collectAsStateWithLifecycle()
 
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val authScope = rememberCoroutineScope()
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var authLoading by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(vm) {
+        val auth = Firebase.auth
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val user = firebaseAuth.currentUser
+            if (user != null) {
+                vm.syncGoogleUser(
+                    uid = user.uid,
+                    displayName = user.displayName,
+                    email = user.email,
+                    silent = true
+                )
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            scope = authScope,
+            onAuthSuccess = { user ->
+                vm.syncGoogleUser(
+                    uid = user.uid,
+                    displayName = user.displayName,
+                    email = user.email,
+                    silent = true
+                )
+            },
+            onUnauthenticated = { }
+        )
+    }
+
     LaunchedEffect(activity) {
         if (activity != null && activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -129,10 +187,14 @@ private fun BladeFightRoot(vm: GameViewModel) {
     }
 
     val tutorialTargets = remember { mutableStateMapOf<String, Rect>() }
+    val appStrings = remember(profile.settings.language) {
+        AppStringsCatalog.forLanguage(profile.settings.language)
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(
         com.example.ui.theme.LocalClickSound provides { vm.playClick() },
-        LocalRegisterTutorialTarget provides { key, rect -> tutorialTargets[key] = rect }
+        LocalRegisterTutorialTarget provides { key, rect -> tutorialTargets[key] = rect },
+        LocalAppStrings provides appStrings
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
         when (screen) {
@@ -147,7 +209,8 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onPlaySolo = { vm.startSoloMatch() },
                     onOpenModal = { modal, roomTab -> vm.openModal(modal, roomTab) },
                     onUpdateName = { vm.updatePlayerName(it) },
-                    onShareGame = shareGameAction
+                    onShareGame = shareGameAction,
+                    onAddCoins = { vm.openModal(ActiveModal.SHOP) }
                 )
             }
 
@@ -179,7 +242,7 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onReviveAd = { vm.reviveWithAd(activity) },
                     onSkipRevive = { vm.skipReviveToResult() },
                     onActivatePowerUp = { kind -> vm.activatePowerUp(kind) },
-                    onPlayAgain = { vm.restartWithBoostAd(activity) },
+                    onPlayAgain = { vm.restartMatch() },
                     onSkipTutorial = { vm.skipTutorial() }
                 )
             }
@@ -188,9 +251,9 @@ private fun BladeFightRoot(vm: GameViewModel) {
         when (activeModal) {
             ActiveModal.WORKSHOP, ActiveModal.FACE, ActiveModal.ARMORY, ActiveModal.ARENAS -> {
                 val initTab = when (activeModal) {
-                    ActiveModal.FACE -> "faces"
                     ActiveModal.ARMORY -> "swords"
-                    else -> "decor"
+                    ActiveModal.ARENAS -> "decor"
+                    else -> "faces"
                 }
                 WorkshopModal(
                     profile = profile,
@@ -209,7 +272,8 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onSelectCoinStyle = { id -> vm.selectCoinStyle(id) },
                     onBuyCoinStyle = { style -> vm.unlockCoinStyle(style) },
                     onSelectProp = { id -> vm.selectArenaProp(id) },
-                    onBuyProp = { prop -> vm.unlockArenaProp(prop) }
+                    onBuyProp = { prop -> vm.unlockArenaProp(prop) },
+                    onSelectTaunt = { taunt -> vm.equipTaunt(taunt) }
                 )
             }
 
@@ -244,9 +308,52 @@ private fun BladeFightRoot(vm: GameViewModel) {
                 ProfileAccountModal(
                     profile = profile,
                     atlas = vm.atlas,
-                    onLogin = { name -> vm.loginProfile(name) },
-                    onLogout = { vm.logoutProfile() },
-                    onClose = { vm.openModal(null) }
+                    authLoading = authLoading,
+                    authError = authError,
+                    onGoogleSignIn = {
+                        authError = null
+                        authLoading = true
+                        signInWithGoogle(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = authScope,
+                            onAuthSuccess = { user ->
+                                authLoading = false
+                                authError = null
+                                vm.syncGoogleUser(
+                                    uid = user.uid,
+                                    displayName = user.displayName,
+                                    email = user.email,
+                                    silent = false
+                                )
+                            },
+                            onAuthError = { msg ->
+                                authLoading = false
+                                authError = msg
+                            },
+                            onAuthCancelled = {
+                                authLoading = false
+                                authError = null
+                            }
+                        )
+                    },
+                    onSaveName = { name -> vm.loginProfile(name) },
+                    onLogout = {
+                        authLoading = true
+                        authError = null
+                        signOutGoogle(
+                            credentialManager = credentialManager,
+                            scope = authScope,
+                            onSignOutComplete = {
+                                authLoading = false
+                                vm.onGoogleSignedOut()
+                            }
+                        )
+                    },
+                    onClose = {
+                        authError = null
+                        vm.openModal(null)
+                    }
                 )
             }
 
@@ -258,7 +365,6 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onUpdateSettings = { patch -> vm.updateSettings(patch) },
                     onToggleMute = { vm.toggleMute() },
                     onAddCoins = { vm.watchRewardedForCoins(activity) },
-                    onRestorePurchases = { vm.showBanner("Purchases synced!") },
                     onPrivacyPolicy = {
                         try {
                             val privacyIntent = Intent(
@@ -333,9 +439,18 @@ private fun BladeFightRoot(vm: GameViewModel) {
             MenuTutorialOverlay(
                 profile = profile,
                 activeModal = activeModal,
-                loadingActive = loadingState.active,
+                loadingActive = loadingState.active || showSplash,
                 targets = tutorialTargets,
                 onSkip = { vm.skipTutorial() }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showSplash,
+            exit = fadeOut(tween(400))
+        ) {
+            SplashOverlay(
+                onFinished = { showSplash = false }
             )
         }
     }

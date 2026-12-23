@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,7 +29,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,8 +37,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -46,6 +46,10 @@ import androidx.compose.ui.unit.sp
 
 val LocalClickSound = staticCompositionLocalOf<() -> Unit> { {} }
 
+/**
+ * Glossy beveled slate-blue HUD / Modal panel with rounded corners,
+ * subtle inner bevel, crisp gold trim option, clean drop shadow, and flat readable center.
+ */
 @Composable
 fun CartoonPanel(
     modifier: Modifier = Modifier,
@@ -53,31 +57,49 @@ fun CartoonPanel(
     bgColorTop: Color = PanelBgTop,
     bgColorBottom: Color = PanelBgBottom,
     borderColor: Color = ComicInk,
+    goldTrim: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
         modifier = modifier
-            .shadow(12.dp, shape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
+            .shadow(14.dp, shape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(bgColorTop, bgColorBottom)))
+            .background(
+                Brush.verticalGradient(
+                    0.0f to bgColorTop,
+                    0.22f to PanelBgMid,
+                    0.82f to PanelBgMid,
+                    1.0f to bgColorBottom
+                )
+            )
             .drawWithContent {
                 drawContent()
-                // Crisp arcade top highlight bevel
+                val inset = if (goldTrim) 8f else 4f
+                // Subtle top cel-bevel rim highlight
                 drawLine(
                     color = Color.White.copy(alpha = 0.24f),
-                    start = Offset(22f, 4f),
-                    end = Offset(size.width - 22f, 4f),
-                    strokeWidth = 3.5f
+                    start = Offset(26f, inset),
+                    end = Offset(size.width - 26f, inset),
+                    strokeWidth = 3f
                 )
-                // Tactile bottom cartoon shadow lip
+                // Grounded bottom lip shadow
                 drawLine(
-                    color = Color.Black.copy(alpha = 0.34f),
-                    start = Offset(14f, size.height - 4f),
-                    end = Offset(size.width - 14f, size.height - 4f),
-                    strokeWidth = 5f
+                    color = ComicDeepShadow.copy(alpha = 0.45f),
+                    start = Offset(18f, size.height - inset),
+                    end = Offset(size.width - 18f, size.height - inset),
+                    strokeWidth = 4.5f
                 )
             }
-            .border(3.5.dp, borderColor, shape),
+            .then(
+                if (goldTrim) {
+                    Modifier
+                        .border(3.dp, ComicInk, shape)
+                        .padding(2.5.dp)
+                        .border(1.8.dp, GoldTrim.copy(alpha = 0.88f), shape)
+                } else {
+                    Modifier.border(3.dp, borderColor, shape)
+                }
+            ),
         content = content
     )
 }
@@ -87,37 +109,35 @@ fun CartoonCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(18.dp),
     bgColor: Color = CardBg,
+    bgColorBottom: Color = CardBgBottom,
     borderColor: Color = ComicInk,
+    goldTrim: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val activeBorder = if (goldTrim && borderColor == ComicInk) GoldTrim else borderColor
     val mod = modifier
-        .shadow(5.dp, shape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
+        .shadow(6.dp, shape, ambientColor = ComicDeepShadow, spotColor = ComicDeepShadow)
         .clip(shape)
-        .background(
-            Brush.verticalGradient(
-                listOf(
-                    bgColor.copy(alpha = 0.99f),
-                    bgColor.copy(red = bgColor.red * 0.84f, green = bgColor.green * 0.84f, blue = bgColor.blue * 0.90f)
-                )
-            )
-        )
+        .background(Brush.verticalGradient(listOf(bgColor, bgColorBottom)))
         .drawWithContent {
             drawContent()
+            // Crisp cel top specular line
             drawLine(
-                color = Color.White.copy(alpha = 0.16f),
-                start = Offset(14f, 3f),
-                end = Offset(size.width - 14f, 3f),
+                color = Color.White.copy(alpha = 0.18f),
+                start = Offset(14f, 3.5f),
+                end = Offset(size.width - 14f, 3.5f),
                 strokeWidth = 2.4f
             )
+            // Bottom shadow lip
             drawLine(
-                color = Color.Black.copy(alpha = 0.26f),
-                start = Offset(12f, size.height - 3f),
-                end = Offset(size.width - 12f, size.height - 3f),
+                color = ComicDeepShadow.copy(alpha = 0.34f),
+                start = Offset(12f, size.height - 3.5f),
+                end = Offset(size.width - 12f, size.height - 3.5f),
                 strokeWidth = 3.5f
             )
         }
-        .border(2.5.dp, borderColor, shape)
+        .border(if (goldTrim) 2.5.dp else 2.2.dp, activeBorder, shape)
         .let { m ->
             if (onClick != null) {
                 val clickSfx = LocalClickSound.current
@@ -134,20 +154,21 @@ fun CartoonCard(
 fun CartoonWell(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(16.dp),
+    borderColor: Color = ComicInk,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(
         modifier = modifier
             .clip(shape)
             .background(WellBg)
-            .border(2.dp, ComicInk, shape)
+            .border(2.2.dp, borderColor, shape)
             .drawWithContent {
                 drawContent()
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.25f),
-                    topLeft = Offset(2f, 2f),
-                    size = Size(size.width - 4f, 5f),
-                    cornerRadius = CornerRadius(12f, 12f)
+                    color = ComicDeepShadow.copy(alpha = 0.40f),
+                    topLeft = Offset(3f, 2f),
+                    size = Size(size.width - 6f, 5f),
+                    cornerRadius = CornerRadius(10f, 10f)
                 )
             },
         content = content
@@ -161,6 +182,7 @@ fun ArcadeButton(
     enabled: Boolean = true,
     topColor: Color = ArcadeOrangeTop,
     bottomColor: Color = ArcadeOrangeBottom,
+    borderColor: Color = ComicInk,
     shape: Shape = RoundedCornerShape(16.dp),
     horizontalPadding: Dp = 14.dp,
     tag: String? = null,
@@ -175,29 +197,29 @@ fun ArcadeButton(
         .background(
             Brush.verticalGradient(
                 if (enabled) listOf(topColor, bottomColor)
-                else listOf(Color(0xFF334155), Color(0xFF1E293B))
+                else listOf(Color(0xFF2B3954), Color(0xFF1A2438))
             )
         )
         .drawWithContent {
             drawContent()
             if (enabled) {
-                // Glossy top rim
-                drawLine(
-                    color = Color.White.copy(alpha = 0.35f),
-                    start = Offset(14f, 4f),
-                    end = Offset(size.width - 14f, 4f),
-                    strokeWidth = 3f
+                // Soft 2-tone cel top specular band
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.22f),
+                    topLeft = Offset(6f, 3f),
+                    size = Size(size.width - 12f, (size.height * 0.34f).coerceAtLeast(8f)),
+                    cornerRadius = CornerRadius(12f, 12f)
                 )
-                // Tactile bottom 3D lip
+                // Bottom grounded lip
                 drawLine(
-                    color = Color.Black.copy(alpha = 0.28f),
+                    color = ComicDeepShadow.copy(alpha = 0.36f),
                     start = Offset(10f, size.height - 4f),
                     end = Offset(size.width - 10f, size.height - 4f),
-                    strokeWidth = 4f
+                    strokeWidth = 4.5f
                 )
             }
         }
-        .border(2.5.dp, ComicInk, shape)
+        .border(2.5.dp, borderColor, shape)
         .let { mod ->
             val clickSfx = LocalClickSound.current
             mod.clickable(enabled = enabled) {
@@ -221,8 +243,10 @@ fun ArcadeIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     bgColor: Color = CardBg,
     tint: Color = WarmWhite,
+    borderColor: Color = ComicInk,
     tag: String? = null
 ) {
     val clickSfx = LocalClickSound.current
@@ -231,9 +255,10 @@ fun ArcadeIconButton(
             clickSfx()
             onClick()
         },
+        enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
-        border = BorderStroke(2.5.dp, ComicInk),
+        border = BorderStroke(2.5.dp, borderColor),
         shadowElevation = 5.dp,
         modifier = modifier
             .size(48.dp)
@@ -245,10 +270,16 @@ fun ArcadeIconButton(
                 .drawWithContent {
                     drawContent()
                     drawLine(
-                        color = Color.White.copy(alpha = 0.16f),
-                        start = Offset(10f, 3f),
-                        end = Offset(size.width - 10f, 3f),
-                        strokeWidth = 2f
+                        color = Color.White.copy(alpha = 0.22f),
+                        start = Offset(10f, 3.5f),
+                        end = Offset(size.width - 10f, 3.5f),
+                        strokeWidth = 2.2f
+                    )
+                    drawLine(
+                        color = ComicDeepShadow.copy(alpha = 0.35f),
+                        start = Offset(10f, size.height - 3.5f),
+                        end = Offset(size.width - 10f, size.height - 3.5f),
+                        strokeWidth = 3f
                     )
                 },
             contentAlignment = Alignment.Center
@@ -259,6 +290,144 @@ fun ArcadeIconButton(
                 tint = tint,
                 modifier = Modifier.size(24.dp)
             )
+        }
+    }
+}
+
+@Composable
+fun StudioCloseButton(
+    onClick: () -> Unit,
+    contentDescription: String = "Close",
+    tag: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val clickSfx = LocalClickSound.current
+    Surface(
+        onClick = {
+            clickSfx()
+            onClick()
+        },
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        shadowElevation = 5.dp,
+        modifier = modifier
+            .size(48.dp)
+            .let { if (tag != null) it.testTag(tag) else it }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.verticalGradient(listOf(ArcadeOrangeTop, ArcadeOrangeBottom)))
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.32f),
+                        start = Offset(10f, 3.5f),
+                        end = Offset(size.width - 10f, 3.5f),
+                        strokeWidth = 2.4f
+                    )
+                }
+                .border(2.5.dp, ComicInk, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = contentDescription,
+                tint = WarmWhite,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun StudioDisplayTitle(
+    text: String,
+    fontSize: TextUnit = 24.sp,
+    color: Color = GoldPrimary,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier) {
+        Text(
+            text = text,
+            fontFamily = AlfaSlabOneFontFamily,
+            fontSize = fontSize,
+            color = ComicInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.offset(x = 2.dp, y = 2.5.dp)
+        )
+        Text(
+            text = text,
+            fontFamily = AlfaSlabOneFontFamily,
+            fontSize = fontSize,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun StudioCoinPill(
+    coins: Int,
+    onAddCoins: (() -> Unit)? = null,
+    addTag: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val clickSfx = LocalClickSound.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(26.dp))
+            .background(WellBg)
+            .border(2.dp, GoldTrim.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
+            .padding(
+                start = 10.dp,
+                end = if (onAddCoins != null) 4.dp else 11.dp,
+                top = 3.dp,
+                bottom = 3.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        GoldCoinDot(size = 18.dp)
+        Text(
+            text = "%,d".format(coins),
+            fontFamily = PoetsenOneFontFamily,
+            fontSize = 14.5.sp,
+            color = GoldPrimary,
+            maxLines = 1
+        )
+        if (onAddCoins != null) {
+            Surface(
+                onClick = {
+                    clickSfx()
+                    onAddCoins()
+                },
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(32.dp)
+                    .let { if (addTag != null) it.testTag(addTag) else it }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(Brush.verticalGradient(listOf(TealAccent, TealDeep)))
+                        .border(2.dp, ComicInk, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add Coins",
+                        tint = TealDarkText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -279,19 +448,25 @@ fun CoinTreasuryBadge(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val clickSfx = LocalClickSound.current
     Surface(
-        onClick = onClick,
+        onClick = {
+            clickSfx()
+            onClick()
+        },
         shape = RoundedCornerShape(16.dp),
-        color = CardBg,
-        border = BorderStroke(2.5.dp, ComicInk),
-        shadowElevation = 5.dp,
+        color = WellBg,
+        border = BorderStroke(2.2.dp, GoldTrim.copy(alpha = 0.88f)),
+        shadowElevation = 6.dp,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = 48.dp)
             .testTag("coins_badge_button")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(CardBg, PanelBgBottom)))
+                .padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
@@ -307,14 +482,14 @@ fun CoinTreasuryBadge(
                 modifier = Modifier
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(EmeraldTop, EmeraldBottom)))
+                    .background(Brush.verticalGradient(listOf(TealAccent, TealDeep)))
                     .border(1.5.dp, ComicInk, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "Add Coins or Power Boosts",
-                    tint = EmeraldDarkText,
+                    tint = TealDarkText,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -373,7 +548,6 @@ fun BladeFightLogo(
             strokeCap = android.graphics.Paint.Cap.ROUND
         }
 
-        // Responsive fit-to-width scaling so "Blade" never clips on smaller phones
         val fitScale = if (size.width > 0f && totalW > size.width) (size.width / totalW) * 0.96f else 1f
         val drawW = totalW * fitScale
         val startOffsetX = (size.width - drawW) * 0.5f
@@ -386,7 +560,6 @@ fun BladeFightLogo(
         val xFight = xBlade + wBlade + wordGap
         val xIo = xFight + wFight
 
-        // Drop shadow layer for sharp separation from any arena background
         paint.style = android.graphics.Paint.Style.FILL
         paint.color = android.graphics.Color.parseColor("#070B12")
         paint.textSize = textSizePx
@@ -395,7 +568,6 @@ fun BladeFightLogo(
         paint.textSize = ioSizePx
         native.drawText(".io", xIo, baseline + shadowOffsetY, paint)
 
-        // Thick solid ink outline layer
         paint.style = android.graphics.Paint.Style.STROKE
         paint.strokeWidth = outlinePx * 2.15f
         paint.color = android.graphics.Color.parseColor("#0B0F17")
@@ -405,15 +577,14 @@ fun BladeFightLogo(
         paint.textSize = ioSizePx
         native.drawText(".io", xIo, baseline, paint)
 
-        // High-contrast color fill readable on every phone screen brightness
         paint.style = android.graphics.Paint.Style.FILL
         paint.textSize = textSizePx
-        paint.color = android.graphics.Color.parseColor("#FF9500") // Vivid Solar Orange for "Blade"
+        paint.color = android.graphics.Color.parseColor("#FFD426")
         native.drawText("Blade", xBlade, baseline, paint)
-        paint.color = android.graphics.Color.parseColor("#FFFFFF") // Pure Crisp White for "Fight"
+        paint.color = android.graphics.Color.parseColor("#FFFFFF")
         native.drawText("Fight", xFight, baseline, paint)
         paint.textSize = ioSizePx
-        paint.color = android.graphics.Color.parseColor("#38BDF8") // Bright Sky Cyan for ".io"
+        paint.color = android.graphics.Color.parseColor("#2DD4BF")
         native.drawText(".io", xIo, baseline, paint)
 
         native.restore()

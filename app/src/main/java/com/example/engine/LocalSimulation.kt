@@ -29,7 +29,8 @@ class LocalSimulation(
     var mapId: String = "default_arena",
     val maxBots: Int = if (isDemo) 8 else 11,
     val friendSlots: Int = 0,
-    val friendsOnly: Boolean = false
+    val friendsOnly: Boolean = false,
+    val roomMaxPlayers: Int = 4
 ) {
     companion object {
         const val MAX_PICKUPS = 320
@@ -39,12 +40,12 @@ class LocalSimulation(
         const val TARGET_SCATTER_COINS = 75
         const val NO_RESPAWN_AFTER_SECONDS = 240f
         const val AUTO_BANK_THRESHOLD = 300
+        const val GHOST_MODE_SECONDS = 3.0f
 
-        // Spatial grid covering [-ARENA_RADIUS, +ARENA_RADIUS] with zero allocations
+        // Zero-GC modular spatial hash grid supporting infinite world coordinates
         private const val GRID_CELL_SIZE = 240f
-        private const val GRID_DIM = 36 // 36 * 240 = 8640 >= 2 * 4200
-        private const val GRID_CELL_COUNT = GRID_DIM * GRID_DIM
-        private const val GRID_HALF_SPAN = (GRID_DIM * GRID_CELL_SIZE) * 0.5f
+        private const val GRID_CELL_COUNT = 1024 // power of 2
+        private const val GRID_HASH_MASK = GRID_CELL_COUNT - 1
     }
 
     // Active fighter roster
@@ -92,32 +93,80 @@ class LocalSimulation(
     var savedDeathScore: Int = 0
     var savedDeathRank: Int = 1
 
-    // Optional Ad-Boosted Restart timers (Magnet, Speed, Zoom)
+    // Optional Power-Up charges & active timers (Magnet, Speed, Zoom, Shield)
     var boostMagnetTimer: Float = 0f
     var boostSpeedTimer: Float = 0f
     var boostZoomTimer: Float = 0f
     var chargesMagnet: Int = 1
     var chargesSpeed: Int = 1
     var chargesZoom: Int = 1
+    var chargesShield: Int = 1
+
+    // Shop upgrade bonuses applied to local player for the current match
+    var moveSpeedUpgradeMult: Float = 1f
+        private set
+    var shieldDurationSeconds: Float = GHOST_MODE_SECONDS
+        private set
+    var powerUpDurationSeconds: Float = 20f
+        private set
+    var dashCooldownUpgradeMult: Float = 1f
+        private set
+    var boostRegenUpgradeMult: Float = 1f
+        private set
+    var magnetStrengthUpgradeMult: Float = 1f
+        private set
+    var extraStartBlades: Int = 0
+        private set
+    var orbitSpinUpgradeMult: Float = 1f
+        private set
+
+    fun hasOtherRoomPlayers(): Boolean = !friendsOnly || players.size > 1
+
+    fun populateArenaItemsIfEmpty() {
+        val anchor = findLocalPlayer()
+        val ax = anchor?.x ?: 0f
+        val ay = anchor?.y ?: 0f
+        val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
+        val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
+        if (activeSwordPickups < targetSwords) {
+            repeat(targetSwords - activeSwordPickups) {
+                spawnRandomArenaPickup(PooledPickup.KIND_SWORD, ax, ay)
+            }
+        }
+        if (activeCoinPickups < targetCoins) {
+            repeat(targetCoins - activeCoinPickups) {
+                spawnRandomArenaPickup(PooledPickup.KIND_COIN, ax, ay)
+            }
+        }
+        rebuildSpatialGrid()
+    }
 
     fun activatePowerUp(kind: String): Boolean {
         return when (kind) {
             "magnet" -> if (chargesMagnet > 0) {
                 chargesMagnet--
-                boostMagnetTimer = 20f
+                boostMagnetTimer = powerUpDurationSeconds
                 pendingEvents.sounds.add("levelUp")
                 true
             } else false
             "speed" -> if (chargesSpeed > 0) {
                 chargesSpeed--
-                boostSpeedTimer = 20f
+                boostSpeedTimer = powerUpDurationSeconds
                 pendingEvents.sounds.add("dash")
                 true
             } else false
             "zoom" -> if (chargesZoom > 0) {
                 chargesZoom--
-                boostZoomTimer = 20f
+                boostZoomTimer = powerUpDurationSeconds
                 pendingEvents.sounds.add("click")
+                true
+            } else false
+            "shield" -> if (chargesShield > 0) {
+                val local = findLocalPlayer() ?: return false
+                chargesShield--
+                local.spawnProtectTimer = shieldDurationSeconds
+                local.shieldMaxDuration = shieldDurationSeconds
+                pendingEvents.sounds.add("shield")
                 true
             } else false
             else -> false
@@ -145,9 +194,10 @@ class LocalSimulation(
         characterId: String,
         skinId: String,
         colorTheme: String,
-        deathMessage: String = "Better luck next time!",
+        deathMessage: String = PlayerProfile.DEFAULT_DEATH_MESSAGE,
         roomCode: String? = null,
-        skillLevel: Int = 1
+        skillLevel: Int = 1,
+        shopUpgrades: Map<String, Int> = emptyMap()
     ) {
         players.clear()
         clearAllPools()
@@ -170,9 +220,27 @@ class LocalSimulation(
         chargesMagnet = 1
         chargesSpeed = 1
         chargesZoom = 1
+        chargesShield = 1
+
+        val bootsLv = (shopUpgrades["boots"] ?: 0).coerceIn(0, 5)
+        val shieldLv = (shopUpgrades["shield"] ?: 0).coerceIn(0, 5)
+        val tempoLv = (shopUpgrades["tempo"] ?: 0).coerceIn(0, 5)
+        val magnetLv = (shopUpgrades["magnet"] ?: 0).coerceIn(0, 5)
+        val bladesLv = (shopUpgrades["blades"] ?: 0).coerceIn(0, 3)
+        val forgeLv = (shopUpgrades["forge"] ?: 0).coerceIn(0, 5)
+
+        moveSpeedUpgradeMult = 1f + bootsLv * 0.08f
+        shieldDurationSeconds = GHOST_MODE_SECONDS + shieldLv * 0.8f
+        powerUpDurationSeconds = 20f + tempoLv * 4f
+        dashCooldownUpgradeMult = (1f - tempoLv * 0.08f).coerceAtLeast(0.55f)
+        boostRegenUpgradeMult = 1f + tempoLv * 0.14f
+        magnetStrengthUpgradeMult = 1f + magnetLv * 0.22f
+        extraStartBlades = bladesLv
+        orbitSpinUpgradeMult = 1f + forgeLv * 0.10f
 
         val safeSkill = skillLevel.coerceIn(1, 20)
-        // Spawn local player with skill-scaled starting swords
+        val initialShield = if (isDemo) 0f else shieldDurationSeconds
+        // Spawn local player with skill + upgrade scaled starting swords & shield
         val local = SimPlayer(
             id = localId,
             name = playerName,
@@ -185,27 +253,29 @@ class LocalSimulation(
             x = 0f,
             y = 0f,
             skillLevel = safeSkill,
-            swordCount = BladePhysics.computeStartingSwords(safeSkill),
-            spawnProtectTimer = if (isDemo) 0f else 1.8f
+            swordCount = BladePhysics.computeStartingSwords(safeSkill) + extraStartBlades,
+            spawnProtectTimer = initialShield,
+            shieldMaxDuration = shieldDurationSeconds
         )
         BladePhysics.syncPlayerGeometry(local)
         players.add(local)
 
-        // Optional friend allies for room play
-        for (f in 0 until friendSlots) {
-            spawnBot(isFriend = true, preferNear = local)
-        }
-        val botsToSpawn = if (friendsOnly) 0 else (maxBots - friendSlots).coerceAtLeast(4)
-        for (i in 0 until botsToSpawn) {
-            spawnBot(isFriend = false, preferNear = null)
+        if (!friendsOnly) {
+            for (f in 0 until friendSlots) {
+                spawnBot(isFriend = true, preferNear = local)
+            }
+            val botsToSpawn = (maxBots - friendSlots).coerceAtLeast(4)
+            for (i in 0 until botsToSpawn) {
+                spawnBot(isFriend = false, preferNear = null)
+            }
         }
 
-        // Pre-populate arena with loose swords & coins from Object Pool
-        val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
-        val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
-        repeat(targetSwords) { spawnRandomArenaPickup(PooledPickup.KIND_SWORD) }
-        repeat(targetCoins) { spawnRandomArenaPickup(PooledPickup.KIND_COIN) }
-        rebuildSpatialGrid()
+        // Only populate swords & coins if the arena has opponents/friends (online friend rooms stay empty until another player enters)
+        if (hasOtherRoomPlayers()) {
+            populateArenaItemsIfEmpty()
+        } else {
+            rebuildSpatialGrid()
+        }
     }
 
     fun updateDemoLoadout(
@@ -242,6 +312,7 @@ class LocalSimulation(
     fun triggerDash() {
         val local = findLocalPlayer() ?: return
         if (BladePhysics.tryActivateDash(local, inputDirX, inputDirY)) {
+            local.dashCooldown *= dashCooldownUpgradeMult
             pendingEvents.sounds.add("dash")
         }
     }
@@ -259,6 +330,7 @@ class LocalSimulation(
 
     fun awardCoins(player: SimPlayer, amount: Int) {
         if (amount <= 0) return
+        player.totalCoinsCollected += amount
         player.coins += amount
         if (player.coins >= AUTO_BANK_THRESHOLD) {
             val bankAmt = (player.coins / AUTO_BANK_THRESHOLD) * AUTO_BANK_THRESHOLD
@@ -286,7 +358,7 @@ class LocalSimulation(
         savedDeathX = victim.x
         savedDeathY = victim.y
         savedDeathSwords = victim.swordCount.coerceAtLeast(BladePhysics.computeStartingSwords(victim.skillLevel))
-        savedDeathCoins = victim.coins + victim.bankedCoins
+        savedDeathCoins = max(victim.totalCoinsCollected, victim.coins + victim.bankedCoins)
         savedDeathScore = victim.score
         savedDeathRank = computeCurrentLocalRank()
     }
@@ -294,8 +366,12 @@ class LocalSimulation(
     fun reviveLocalPlayerInPlace() {
         val local = findLocalPlayer() ?: return
         reviveUsedThisMatch = true
+        inputDirX = 0f
+        inputDirY = 0f
+        inputBoosting = false
         local.alive = true
         local.deathAnimTimer = 0f
+        local.aiRespawnTimer = 0f
         local.vx = 0f
         local.vy = 0f
         local.x = savedDeathX
@@ -309,15 +385,19 @@ class LocalSimulation(
         local.skillRetainCounter = 0
         local.clashFlashTimer = 0f
         local.hitFlashTimer = 0f
-        local.spawnProtectTimer = 2.8f
+        local.tauntBubbleText = ""
+        local.tauntBubbleTimer = 0f
+        local.spawnProtectTimer = shieldDurationSeconds
+        local.shieldMaxDuration = shieldDurationSeconds
         setSwordCount(local, savedDeathSwords.coerceAtLeast(BladePhysics.computeStartingSwords(local.skillLevel)))
         local.score = savedDeathScore
     }
 
     fun applyStartBoosts(durationSec: Float = 20f) {
-        boostMagnetTimer = durationSec
-        boostSpeedTimer = durationSec
-        boostZoomTimer = durationSec
+        val dur = max(durationSec, powerUpDurationSeconds)
+        boostMagnetTimer = dur
+        boostSpeedTimer = dur
+        boostZoomTimer = dur
     }
 
     fun respawnLocalPlayer() {
@@ -335,9 +415,12 @@ class LocalSimulation(
         local.skillRetainCounter = 0
         local.clashFlashTimer = 0f
         local.hitFlashTimer = 0f
-        local.spawnProtectTimer = 2.0f
+        local.tauntBubbleText = ""
+        local.tauntBubbleTimer = 0f
+        local.spawnProtectTimer = shieldDurationSeconds
+        local.shieldMaxDuration = shieldDurationSeconds
         local.coins = 0
-        setSwordCount(local, BladePhysics.computeStartingSwords(local.skillLevel))
+        setSwordCount(local, BladePhysics.computeStartingSwords(local.skillLevel) + extraStartBlades)
         val (rx, ry) = findSafeSpawnPosition(local.ringRadius, excludeId = local.id)
         local.x = rx
         local.y = ry
@@ -386,13 +469,18 @@ class LocalSimulation(
             if (p.hitFlashTimer > 0f) p.hitFlashTimer = (p.hitFlashTimer - dt).coerceAtLeast(0f)
             if (p.dashCooldown > 0f) p.dashCooldown = (p.dashCooldown - dt).coerceAtLeast(0f)
             if (p.dashTimer > 0f) p.dashTimer = (p.dashTimer - dt).coerceAtLeast(0f)
+            if (p.tauntBubbleTimer > 0f) {
+                p.tauntBubbleTimer = (p.tauntBubbleTimer - dt).coerceAtLeast(0f)
+                if (p.tauntBubbleTimer <= 0f) p.tauntBubbleText = ""
+            }
             if (p.streakTimer > 0f) {
                 p.streakTimer -= dt
                 if (p.streakTimer <= 0f) p.streakKills = 0
             }
 
-            // Skill-scaled smooth single-ring orbit rotation
-            p.orbitPhase += BladePhysics.computeOrbitSpeed(p.skillLevel) * dt
+            // Skill + upgrade scaled smooth single-ring orbit rotation
+            val spinMult = if (p.isLocal && !isDemo) orbitSpinUpgradeMult else 1f
+            p.orbitPhase += BladePhysics.computeOrbitSpeed(p.skillLevel) * spinMult * dt
             if (p.orbitPhase >= twoPi) p.orbitPhase -= twoPi
 
             if (p.isRemotePeer) {
@@ -424,16 +512,18 @@ class LocalSimulation(
 
             val hasInput = (dirX * dirX + dirY * dirY) > 0.01f
             val canBoost = wantBoost && hasInput && p.boostEnergy > 1f
+            val regenMult = if (p.isLocal && !isDemo) boostRegenUpgradeMult else 1f
             if (canBoost) {
                 p.boosting = true
                 p.boostEnergy = (p.boostEnergy - BladePhysics.BOOST_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
             } else {
                 p.boosting = false
-                p.boostEnergy = (p.boostEnergy + BladePhysics.BOOST_REGEN_PER_SEC * dt).coerceAtMost(100f)
+                p.boostEnergy = (p.boostEnergy + BladePhysics.BOOST_REGEN_PER_SEC * regenMult * dt).coerceAtMost(100f)
             }
 
             val speedBoostMult = if (p.isLocal && !isDemo && boostSpeedTimer > 0f) 1.28f else 1f
-            val baseSpd = BladePhysics.computeMoveSpeed(p.skillLevel) * speedBoostMult
+            val upgradeSpeedMult = if (p.isLocal && !isDemo) moveSpeedUpgradeMult else 1f
+            val baseSpd = BladePhysics.computeMoveSpeed(p.skillLevel) * upgradeSpeedMult * speedBoostMult
             val speed = when {
                 p.dashTimer > 0f -> baseSpd * BladePhysics.computeDashSpeedMult(p.skillLevel)
                 p.boosting -> baseSpd * BladePhysics.BOOST_SPEED_MULT
@@ -455,16 +545,7 @@ class LocalSimulation(
             if (p.vx * p.vx + p.vy * p.vy > 400f) {
                 p.aimAngle = atan2(p.vy, p.vx)
             }
-
-            // Clamp smoothly inside circular arena wall
-            val maxR = GameConstants.ARENA_RADIUS - p.bodyRadius - 8f
-            val dSq = p.x * p.x + p.y * p.y
-            if (dSq > maxR * maxR) {
-                val d = sqrt(dSq)
-                val s = maxR / d
-                p.x *= s
-                p.y *= s
-            }
+            // Infinite arena: no circular wall clamp!
         }
 
         // 2. Update pickups (scatter lerp & TTL) and rebuild intrusive spatial grid
@@ -480,14 +561,44 @@ class LocalSimulation(
         // 5. Update pooled sparks & labels
         updateSparksAndLabels(dt)
 
-        // 6. Keep arena populated smoothly with loose swords & coins
+        // 6. Keep infinite arena populated smoothly around the local player (only once another player is present in friendsOnly mode)
         respawnTimerAccum += dt
         if (respawnTimerAccum >= 0.45f) {
             respawnTimerAccum = 0f
-            val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
-            val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
-            if (activeSwordPickups < targetSwords) spawnRandomArenaPickup(PooledPickup.KIND_SWORD)
-            if (activeCoinPickups < targetCoins) spawnRandomArenaPickup(PooledPickup.KIND_COIN)
+            val anchor = findLocalPlayer()
+            val ax = anchor?.x ?: 0f
+            val ay = anchor?.y ?: 0f
+            if (hasOtherRoomPlayers()) {
+                val targetSwords = if (isDemo) 32 else TARGET_SCATTER_SWORDS
+                val targetCoins = if (isDemo) 36 else TARGET_SCATTER_COINS
+                var sAdd = (targetSwords - activeSwordPickups).coerceIn(0, 3)
+                var cAdd = (targetCoins - activeCoinPickups).coerceIn(0, 3)
+                while (sAdd > 0) {
+                    spawnRandomArenaPickup(PooledPickup.KIND_SWORD, ax, ay)
+                    sAdd--
+                }
+                while (cAdd > 0) {
+                    spawnRandomArenaPickup(PooledPickup.KIND_COIN, ax, ay)
+                    cAdd--
+                }
+            }
+            // Stream far-behind bots back into the active region around the player
+            if (anchor != null) {
+                val recenterSq = GameConstants.BOT_RECENTER_RADIUS * GameConstants.BOT_RECENTER_RADIUS * 1.35f
+                for (bi in 0 until players.size) {
+                    val b = players[bi]
+                    if (!b.alive || !b.isBot || b.isLocal || b.isRemotePeer) continue
+                    val dx = b.x - ax
+                    val dy = b.y - ay
+                    if (dx * dx + dy * dy > recenterSq) {
+                        val (nx, ny) = findSafeSpawnPosition(b.ringRadius, preferNear = anchor, excludeId = b.id)
+                        b.x = nx
+                        b.y = ny
+                        b.aiTargetX = nx
+                        b.aiTargetY = ny
+                    }
+                }
+            }
         }
 
         // 7. Update single leader Crown owner (highest sword count, tie-break score)
@@ -514,10 +625,14 @@ class LocalSimulation(
         gridHeads.fill(-1)
     }
 
+    private fun hashCell(cx: Int, cy: Int): Int {
+        return ((cx * 73856093) xor (cy * 19349663)) and GRID_HASH_MASK
+    }
+
     private fun cellIndex(x: Float, y: Float): Int {
-        val cx = ((x + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-        val cy = ((y + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-        return cy * GRID_DIM + cx
+        val cx = floor(x / GRID_CELL_SIZE).toInt()
+        val cy = floor(y / GRID_CELL_SIZE).toInt()
+        return hashCell(cx, cy)
     }
 
     private fun rebuildSpatialGrid() {
@@ -535,7 +650,10 @@ class LocalSimulation(
         gridHeads.fill(-1)
         var swordCount = 0
         var coinCount = 0
-        val maxR = GameConstants.ARENA_RADIUS - 32f
+        val anchor = findLocalPlayer()
+        val ax = anchor?.x ?: 0f
+        val ay = anchor?.y ?: 0f
+        val despawnSq = GameConstants.ENTITY_DESPAWN_RADIUS * GameConstants.ENTITY_DESPAWN_RADIUS
 
         for (i in 0 until MAX_PICKUPS) {
             val pk = pickups[i]
@@ -545,6 +663,15 @@ class LocalSimulation(
             if (pk.ttl <= 0f) {
                 pk.active = false
                 continue
+            }
+            // Recycle pickups that fall far outside the local player's active streaming region
+            if (anchor != null) {
+                val rdx = pk.x - ax
+                val rdy = pk.y - ay
+                if (rdx * rdx + rdy * rdy > despawnSq) {
+                    pk.active = false
+                    continue
+                }
             }
             if (pk.pickupDelay > 0f) {
                 pk.pickupDelay = (pk.pickupDelay - dt).coerceAtLeast(0f)
@@ -579,30 +706,12 @@ class LocalSimulation(
                     pk.vx = 0f
                     pk.vy = 0f
                 }
-                val dSq = pk.x * pk.x + pk.y * pk.y
-                if (dSq > maxR * maxR) {
-                    val d = sqrt(dSq)
-                    val s = maxR / d
-                    pk.x *= s
-                    pk.y *= s
-                    pk.vx *= -0.45f
-                    pk.vy *= -0.45f
-                }
             } else if (pk.scatterLerp < 1f) {
                 // Lightweight scatter position lerp for non-bounce drops
                 val blend = min(1f, dt * 8.5f)
                 pk.x += (pk.targetX - pk.x) * blend
                 pk.y += (pk.targetY - pk.y) * blend
                 pk.scatterLerp = (pk.scatterLerp + dt * 2.8f).coerceAtMost(1f)
-                val dSq = pk.x * pk.x + pk.y * pk.y
-                if (dSq > maxR * maxR) {
-                    val d = sqrt(dSq)
-                    val s = maxR / d
-                    pk.x *= s
-                    pk.y *= s
-                    pk.targetX = pk.x
-                    pk.targetY = pk.y
-                }
             }
 
             if (pk.kind == PooledPickup.KIND_SWORD) swordCount++ else coinCount++
@@ -622,21 +731,22 @@ class LocalSimulation(
             if (!p.alive) continue
 
             val hasMagnetBoost = p.isLocal && !isDemo && boostMagnetTimer > 0f
-            val coinMagnetR = p.bodyRadius + if (hasMagnetBoost) 160f else 52f
+            val baseMagnetExtra = if (hasMagnetBoost) 160f else 52f
+            val magnetMult = if (p.isLocal && !isDemo) magnetStrengthUpgradeMult else 1f
+            val coinMagnetR = p.bodyRadius + baseMagnetExtra * magnetMult
             val coinMagnetRSq = coinMagnetR * coinMagnetR
             val coinCollectR = p.bodyRadius + 20f
             val coinCollectRSq = coinCollectR * coinCollectR
             val queryR = max(coinMagnetR, p.bodyRadius + 16f)
 
-            val minCx = ((p.x - queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-            val maxCx = ((p.x + queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-            val minCy = ((p.y - queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-            val maxCy = ((p.y + queryR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+            val minCx = floor((p.x - queryR) / GRID_CELL_SIZE).toInt()
+            val maxCx = floor((p.x + queryR) / GRID_CELL_SIZE).toInt()
+            val minCy = floor((p.y - queryR) / GRID_CELL_SIZE).toInt()
+            val maxCy = floor((p.y + queryR) / GRID_CELL_SIZE).toInt()
 
             for (cy in minCy..maxCy) {
-                val rowOff = cy * GRID_DIM
                 for (cx in minCx..maxCx) {
-                    var idx = gridHeads[rowOff + cx]
+                    var idx = gridHeads[hashCell(cx, cy)]
                     while (idx >= 0) {
                         val pk = pickups[idx]
                         val nextIdx = pk.nextInCell
@@ -657,7 +767,7 @@ class LocalSimulation(
                                     }
                                 }
                             } else {
-                                // Coins: compact collect + gentle short-range pull
+                                // Coins: compact collect + magnet-scaled pull
                                 if (dSq <= coinCollectRSq) {
                                     pk.active = false
                                     activeCoinPickups = (activeCoinPickups - 1).coerceAtLeast(0)
@@ -669,7 +779,7 @@ class LocalSimulation(
                                 } else if (dSq <= coinMagnetRSq) {
                                     val d = sqrt(dSq).coerceAtLeast(0.01f)
                                     val strength = 1f - (d / coinMagnetR)
-                                    val pullSpeed = 140f + strength * 220f
+                                    val pullSpeed = (140f + strength * 220f) * magnetMult
                                     val step = pullSpeed * dt
                                     pk.x += (dx / d) * step
                                     pk.y += (dy / d) * step
@@ -686,18 +796,17 @@ class LocalSimulation(
 
     fun findBestPickupForBot(x: Float, y: Float): Int {
         val searchR = 460f
-        val minCx = ((x - searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-        val maxCx = ((x + searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-        val minCy = ((y - searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
-        val maxCy = ((y + searchR + GRID_HALF_SPAN) / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+        val minCx = floor((x - searchR) / GRID_CELL_SIZE).toInt()
+        val maxCx = floor((x + searchR) / GRID_CELL_SIZE).toInt()
+        val minCy = floor((y - searchR) / GRID_CELL_SIZE).toInt()
+        val maxCy = floor((y + searchR) / GRID_CELL_SIZE).toInt()
 
         var bestIdx = -1
         var bestWeightSq = Float.POSITIVE_INFINITY
 
         for (cy in minCy..maxCy) {
-            val rowOff = cy * GRID_DIM
             for (cx in minCx..maxCx) {
-                var idx = gridHeads[rowOff + cx]
+                var idx = gridHeads[hashCell(cx, cy)]
                 while (idx >= 0) {
                     val pk = pickups[idx]
                     if (pk.active && pk.pickupDelay <= 0f) {
@@ -737,23 +846,13 @@ class LocalSimulation(
             else activeCoinPickups = (activeCoinPickups - 1).coerceAtLeast(0)
         }
 
-        val maxR = GameConstants.ARENA_RADIUS - 40f
-        var tx = targetX
-        var ty = targetY
-        val dSq = tx * tx + ty * ty
-        if (dSq > maxR * maxR) {
-            val d = sqrt(dSq)
-            tx *= maxR / d
-            ty *= maxR / d
-        }
-
         pk.active = true
         pk.kind = kind
         pk.x = startX
         pk.y = startY
-        pk.targetX = tx
-        pk.targetY = ty
-        pk.scatterLerp = if (hypot(tx - startX, ty - startY) > 2f) 0f else 1f
+        pk.targetX = targetX
+        pk.targetY = targetY
+        pk.scatterLerp = if (hypot(targetX - startX, targetY - startY) > 2f) 0f else 1f
         pk.vx = 0f
         pk.vy = 0f
         pk.z = 0f
@@ -804,12 +903,16 @@ class LocalSimulation(
         return pk
     }
 
-    private fun spawnRandomArenaPickup(kind: Int) {
+    private fun spawnRandomArenaPickup(
+        kind: Int,
+        anchorX: Float = 0f,
+        anchorY: Float = 0f
+    ) {
         val ang = Random.nextFloat() * 6.28318f
-        val r = sqrt(Random.nextFloat()) * (GameConstants.ARENA_RADIUS - 140f)
-        val px = cos(ang) * r
-        val py = sin(ang) * r
-        val valAmt = if (kind == PooledPickup.KIND_SWORD) 1 else (1 + Random.nextInt(4))
+        val r = sqrt(Random.nextFloat()) * GameConstants.PICKUP_SPAWN_RADIUS
+        val px = anchorX + cos(ang) * r
+        val py = anchorY + sin(ang) * r
+        val valAmt = if (kind == PooledPickup.KIND_SWORD) 1 else 2
         spawnPooledPickup(
             kind = kind,
             startX = px,
@@ -841,7 +944,14 @@ class LocalSimulation(
         }
     }
 
-    fun spawnPooledLabel(x: Float, y: Float, text: String, color: Int, scale: Float = 1f) {
+    fun spawnPooledLabel(
+        x: Float,
+        y: Float,
+        text: String,
+        color: Int,
+        scale: Float = 1f,
+        duration: Float = 0.55f
+    ) {
         val lbl = labels[labelCursor]
         labelCursor = (labelCursor + 1) % MAX_LABELS
         lbl.active = true
@@ -851,8 +961,8 @@ class LocalSimulation(
         lbl.text = text
         lbl.color = color
         lbl.scale = scale
-        lbl.maxLife = 0.55f
-        lbl.life = 0.55f
+        lbl.maxLife = duration
+        lbl.life = duration
     }
 
     private fun updateSparksAndLabels(dt: Float) {
@@ -909,9 +1019,12 @@ class LocalSimulation(
         preferNear: SimPlayer? = null,
         excludeId: String? = null
     ): Pair<Float, Float> {
-        val maxR = (GameConstants.ARENA_RADIUS - spawningRingRadius - 120f).coerceAtLeast(240f)
-        var bestX = 0f
-        var bestY = 0f
+        val anchor = preferNear ?: findLocalPlayer()
+        val ax = anchor?.x ?: 0f
+        val ay = anchor?.y ?: 0f
+        val spawnBand = GameConstants.PICKUP_SPAWN_RADIUS
+        var bestX = ax
+        var bestY = ay
         var bestMargin = Float.NEGATIVE_INFINITY
 
         for (attempt in 0 until 28) {
@@ -919,22 +1032,14 @@ class LocalSimulation(
             val cy: Float
             if (preferNear != null && attempt < 14) {
                 val a = Random.nextFloat() * 6.28318f
-                val d = preferNear.ringRadius + spawningRingRadius + 140f + Random.nextFloat() * 200f
-                val rx = preferNear.x + cos(a) * d
-                val ry = preferNear.y + sin(a) * d
-                val rd = hypot(rx, ry)
-                if (rd > maxR && rd > 1f) {
-                    cx = rx * (maxR / rd)
-                    cy = ry * (maxR / rd)
-                } else {
-                    cx = rx
-                    cy = ry
-                }
+                val d = preferNear.ringRadius + spawningRingRadius + 180f + Random.nextFloat() * 480f
+                cx = preferNear.x + cos(a) * d
+                cy = preferNear.y + sin(a) * d
             } else {
                 val a = Random.nextFloat() * 6.28318f
-                val r = sqrt(Random.nextFloat()) * maxR
-                cx = cos(a) * r
-                cy = sin(a) * r
+                val r = 260f + sqrt(Random.nextFloat()) * (spawnBand - 260f)
+                cx = ax + cos(a) * r
+                cy = ay + sin(a) * r
             }
 
             var minMargin = Float.POSITIVE_INFINITY
@@ -964,6 +1069,7 @@ class LocalSimulation(
         val startSwords = if (isFriend) BladePhysics.computeStartingSwords(botSkill) else Random.nextInt(2, 5)
         val ringR = BladePhysics.computeRingRadius(startSwords)
         val (bx, by) = findSafeSpawnPosition(ringR, preferNear = preferNear)
+        val botTaunt = GameCatalog.TAUNT_OPTIONS[Random.nextInt(GameCatalog.TAUNT_OPTIONS.size)].text
         val bot = SimPlayer(
             id = "bot_${nextEventSeq++}",
             name = if (isFriend) "Ally_$baseName" else baseName,
@@ -972,6 +1078,7 @@ class LocalSimulation(
             characterId = ch.id,
             skinId = skin.id,
             colorTheme = ch.colorTheme,
+            deathMessage = botTaunt,
             botFaceIndex = Random.nextInt(0, 35),
             x = bx,
             y = by,
@@ -979,7 +1086,8 @@ class LocalSimulation(
             aiTargetY = by,
             skillLevel = botSkill,
             swordCount = startSwords,
-            spawnProtectTimer = 0.8f
+            spawnProtectTimer = 0.8f,
+            shieldMaxDuration = 0.8f
         )
         BladePhysics.syncPlayerGeometry(bot)
         players.add(bot)
@@ -1000,7 +1108,10 @@ class LocalSimulation(
         bot.skillRetainCounter = 0
         bot.clashFlashTimer = 0f
         bot.hitFlashTimer = 0f
-        bot.spawnProtectTimer = 0.8f
+        bot.tauntBubbleText = ""
+        bot.tauntBubbleTimer = 0f
+        bot.spawnProtectTimer = 1.6f
+        bot.shieldMaxDuration = 1.6f
         bot.coins = 0
         setSwordCount(bot, if (bot.isFriend) BladePhysics.computeStartingSwords(bot.skillLevel) else Random.nextInt(2, 5))
         val (rx, ry) = findSafeSpawnPosition(bot.ringRadius, excludeId = bot.id)
@@ -1036,6 +1147,9 @@ class LocalSimulation(
             )
             BladePhysics.syncPlayerGeometry(peer)
             players.add(peer)
+            if (friendsOnly) {
+                populateArenaItemsIfEmpty()
+            }
         } else {
             existing.name = pkt.name
             existing.skinId = pkt.skinId
@@ -1068,7 +1182,8 @@ class LocalSimulation(
                 .thenByDescending { it.score }
         )
         val isVictory = sorted.firstOrNull()?.isLocal == true
-        val coinsEarned = (local?.bankedCoins ?: 0) + (local?.coins ?: 0)
+        val heldCoins = (local?.bankedCoins ?: 0) + (local?.coins ?: 0)
+        val coinsEarned = max(local?.totalCoinsCollected ?: 0, heldCoins)
         pendingEvents.sounds.add(if (isVictory) "victory" else "defeat")
         pendingEvents.matchSummary = MatchSummary(
             reason = if (isVictory) "victory" else "timeout",
@@ -1161,16 +1276,21 @@ class LocalSimulation(
                     "prey"
                 }
             }
-            dots.add(MinimapDot(p.x, p.y, kind, p.isKing))
+            dots.add(MinimapDot(p.x - local.x, p.y - local.y, kind, p.isKing))
         }
-        // Sample up to 24 active pickups as subtle white dots on radar
+        // Sample up to 24 active pickups as subtle white dots relative to local player
         var addedPickups = 0
         var pi = 0
+        val radarSq = GameConstants.RADAR_RANGE * GameConstants.RADAR_RANGE
         while (pi < MAX_PICKUPS && addedPickups < 24) {
             val pk = pickups[pi]
             if (pk.active) {
-                dots.add(MinimapDot(pk.x, pk.y, "pickup", false))
-                addedPickups++
+                val dx = pk.x - local.x
+                val dy = pk.y - local.y
+                if (dx * dx + dy * dy <= radarSq) {
+                    dots.add(MinimapDot(dx, dy, "pickup", false))
+                    addedPickups++
+                }
             }
             pi += 11
         }
@@ -1198,28 +1318,34 @@ class LocalSimulation(
             boostMagnetLeft = boostMagnetTimer,
             boostSpeedLeft = boostSpeedTimer,
             boostZoomLeft = boostZoomTimer,
+            boostShieldLeft = local.spawnProtectTimer,
+            boostMaxDuration = powerUpDurationSeconds,
+            shieldMaxDuration = shieldDurationSeconds,
             chargesMagnet = chargesMagnet,
             chargesSpeed = chargesSpeed,
             chargesZoom = chargesZoom,
+            chargesShield = chargesShield,
             dashCooldown = local.dashCooldown,
-            dashMaxCooldown = BladePhysics.computeDashCooldown(local.skillLevel),
+            dashMaxCooldown = BladePhysics.computeDashCooldown(local.skillLevel) * dashCooldownUpgradeMult,
             isDashing = local.dashTimer > 0f,
             matchTime = matchTime,
             remainingTime = remaining,
-            arenaRadius = GameConstants.ARENA_RADIUS,
+            arenaRadius = GameConstants.RADAR_RANGE,
             aliveCount = aliveCount,
             enemyCount = enemyCount,
             friendCount = friendCount,
             isKing = local.isKing,
             topLeaders = leaders,
             minimap = MinimapSnapshot(
-                localX = local.x,
-                localY = local.y,
+                localX = 0f,
+                localY = 0f,
                 localAlive = local.alive,
                 dots = dots
             ),
             roomCode = roomCode,
-            btPeerName = btPeerName
+            btPeerName = btPeerName,
+            friendsOnly = friendsOnly,
+            roomMaxPlayers = roomMaxPlayers
         )
     }
 }

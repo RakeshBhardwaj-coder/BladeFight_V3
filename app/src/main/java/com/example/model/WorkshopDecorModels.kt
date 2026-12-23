@@ -11,7 +11,7 @@ data class ArenaTileDef(
     val altColor: Long,
     val lineColor: Long,
     val borderColor: Long,
-    val pattern: String, // "grid", "checker", "meadow", "sand", "magma", "frost"
+    val pattern: String, // "teal_marble", "bubbles", "emerald_geo", "cosmic_space", "grid", "checker", "meadow", "sand", "magma", "frost"
     val unlockCoins: Int
 )
 
@@ -37,64 +37,64 @@ data class ArenaPropDef(
 object WorkshopDecorCatalog {
     val FLOOR_TILES = listOf(
         ArenaTileDef(
-            id = "obsidian_grid",
-            name = "Slate Grid",
-            baseColor = 0xFF101828,
-            altColor = 0xFF142038,
-            lineColor = 0xFF2B4168,
-            borderColor = 0xFF3B82F6,
-            pattern = "grid",
+            id = "purple_marble",
+            name = "Royal Purple",
+            baseColor = 0xFF281956,
+            altColor = 0xFF3E287C,
+            lineColor = 0xFF6242B0,
+            borderColor = 0xFFA78BFA,
+            pattern = "purple_marble",
             unlockCoins = 0
         ),
         ArenaTileDef(
-            id = "royal_cobalt",
-            name = "Royal Check",
-            baseColor = 0xFF15316B,
-            altColor = 0xFF1D438F,
-            lineColor = 0xFF3B82F6,
-            borderColor = 0xFFFFD426,
-            pattern = "checker",
+            id = "crimson_marble",
+            name = "Crimson Marble",
+            baseColor = 0xFF470818,
+            altColor = 0xFF6B0F26,
+            lineColor = 0xFF9A1B3C,
+            borderColor = 0xFFFB7185,
+            pattern = "crimson_marble",
+            unlockCoins = 100
+        ),
+        ArenaTileDef(
+            id = "teal_marble",
+            name = "Teal Marble",
+            baseColor = 0xFF065664,
+            altColor = 0xFF0C7484,
+            lineColor = 0xFF149CAE,
+            borderColor = 0xFF2DD4BF,
+            pattern = "teal_marble",
+            unlockCoins = 0
+        ),
+        ArenaTileDef(
+            id = "blue_marble",
+            name = "Royal Blue",
+            baseColor = 0xFF09214D,
+            altColor = 0xFF113575,
+            lineColor = 0xFF1E52A8,
+            borderColor = 0xFF38BDF8,
+            pattern = "blue_marble",
             unlockCoins = 120
         ),
         ArenaTileDef(
-            id = "emerald_meadow",
-            name = "Sky Meadow",
-            baseColor = 0xFF14533C,
-            altColor = 0xFF1C6B4E,
-            lineColor = 0xFF34D399,
-            borderColor = 0xFF10B981,
-            pattern = "meadow",
-            unlockCoins = 180
+            id = "green_marble",
+            name = "Forest Green",
+            baseColor = 0xFF0B3509,
+            altColor = 0xFF145210,
+            lineColor = 0xFF25801D,
+            borderColor = 0xFF4ADE80,
+            pattern = "green_marble",
+            unlockCoins = 150
         ),
         ArenaTileDef(
-            id = "sand_temple",
-            name = "Sun Temple",
-            baseColor = 0xFF5A4224,
-            altColor = 0xFF6E522E,
-            lineColor = 0xFFF59E0B,
-            borderColor = 0xFFFFD426,
-            pattern = "sand",
-            unlockCoins = 260
-        ),
-        ArenaTileDef(
-            id = "frost_marble",
-            name = "Frost Tile",
-            baseColor = 0xFF1E3A5F,
-            altColor = 0xFF2B5282,
-            lineColor = 0xFF7DD3FC,
-            borderColor = 0xFF38BDF8,
-            pattern = "frost",
-            unlockCoins = 380
-        ),
-        ArenaTileDef(
-            id = "magma_slate",
-            name = "Lava Stone",
-            baseColor = 0xFF3B1A24,
-            altColor = 0xFF4F2230,
-            lineColor = 0xFFF97316,
-            borderColor = 0xFFEF4444,
-            pattern = "magma",
-            unlockCoins = 500
+            id = "slate_marble",
+            name = "Slate Stone",
+            baseColor = 0xFF1E2835,
+            altColor = 0xFF2E3C4E,
+            lineColor = 0xFF4A5D75,
+            borderColor = 0xFF94A3B8,
+            pattern = "slate_marble",
+            unlockCoins = 150
         )
     )
 

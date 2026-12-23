@@ -5,6 +5,7 @@ import com.example.model.GameConstants
 import com.example.model.KillConfirmBanner
 import com.example.model.KillFeedEntry
 import com.example.model.KillerSpotlight
+import com.example.model.PlayerProfile
 import com.example.model.PooledPickup
 import com.example.model.SimPlayer
 import kotlin.math.cos
@@ -303,19 +304,21 @@ object SimCombatAndAi {
 
     fun eliminatePlayer(sim: LocalSimulation, victim: SimPlayer, killer: SimPlayer?) {
         if (!victim.alive) return
-        if (victim.isLocal && !sim.isDemo && !sim.reviveUsedThisMatch) {
+        if (victim.isLocal && !sim.isDemo) {
             sim.captureReviveSnapshot(victim)
         }
         victim.alive = false
         victim.swordCount = 0
+        victim.tauntBubbleText = ""
+        victim.tauntBubbleTimer = 0f
         BladePhysics.syncPlayerGeometry(victim)
         victim.deathAnimTimer = DEATH_ANIM_DURATION
         victim.aiRespawnTimer = if (victim.isLocal && sim.isDemo) DEMO_RESPAWN_DELAY else BOT_RESPAWN_DELAY
 
-        // Drop a crisp burst of pooled coins and base swords on the ground
-        val dropCoins = (victim.coins / 5).coerceIn(3, 10)
-        val coinBurstTotal = victim.coins.coerceAtLeast(15)
-        val perCoin = (coinBurstTotal / dropCoins).coerceAtLeast(2)
+        // Drop a crisp burst of pooled coins (2 coins each) and base swords on the ground
+        val coinBurstTotal = victim.coins.coerceAtLeast(10)
+        val perCoin = 2
+        val dropCoins = (coinBurstTotal / perCoin).coerceIn(3, 12)
         victim.coins = 0
 
         for (k in 0 until dropCoins) {
@@ -359,6 +362,10 @@ object SimCombatAndAi {
             val rewardCoins = 12
             sim.awardCoins(killer, rewardCoins)
 
+            val tauntText = killer.deathMessage.ifBlank { PlayerProfile.DEFAULT_DEATH_MESSAGE }
+            killer.tauntBubbleText = tauntText
+            killer.tauntBubbleTimer = 2.8f
+
             if (killer.isLocal && !sim.isDemo) {
                 val isFirstBlood = !sim.firstBloodClaimed
                 sim.firstBloodClaimed = true
@@ -368,12 +375,6 @@ object SimCombatAndAi {
                     isFirstBlood = isFirstBlood,
                     isKing = victim.isKing,
                     isBoss = false
-                )
-                val gratitude = GameCatalog.getKillGratitude(
-                    kills = killer.kills,
-                    combo = killer.streakKills,
-                    isBoss = false,
-                    isKing = victim.isKing
                 )
                 sim.pendingEvents.sounds.add(
                     when {
@@ -388,12 +389,11 @@ object SimCombatAndAi {
                     id = sim.nextEventSeq++,
                     victimName = victim.name,
                     title = meta.title,
-                    gratitude = gratitude,
+                    gratitude = tauntText,
                     combo = killer.streakKills,
                     tier = meta.tier,
                     rewardCoins = rewardCoins
                 )
-                sim.spawnPooledLabel(killer.x, killer.y - killer.bodyRadius - 18f, "KO!", 0xFFFFD426.toInt(), 1.15f)
             }
 
             if (!sim.isDemo) {
@@ -417,7 +417,7 @@ object SimCombatAndAi {
                 killerCharacterId = killer?.characterId ?: "crimson_knight",
                 deathMessage = killer?.deathMessage ?: "Out of swords!"
             )
-            if (sim.isRespawnAllowed() && !sim.reviveUsedThisMatch) {
+            if (sim.isRespawnAllowed()) {
                 sim.pendingEvents.respawnRequested = true
             } else {
                 sim.finishMatch()
@@ -434,7 +434,8 @@ object SimCombatAndAi {
      */
     fun updateBots(sim: LocalSimulation, dt: Float) {
         val players = sim.players
-        val safeWall = GameConstants.ARENA_RADIUS - 260f
+        val anchor = sim.findLocalPlayer()
+        val maxDriftSq = GameConstants.BOT_RECENTER_RADIUS * GameConstants.BOT_RECENTER_RADIUS
 
         for (i in 0 until players.size) {
             val p = players[i]
@@ -445,13 +446,16 @@ object SimCombatAndAi {
             if (p.aiDirTimer > 0f) continue
             p.aiDirTimer = 0.28f + Random.nextFloat() * 0.26f
 
-            // Stay away from outer wall
-            val centerDistSq = p.x * p.x + p.y * p.y
-            if (centerDistSq > safeWall * safeWall) {
-                p.aiTargetX = (Random.nextFloat() - 0.5f) * 600f
-                p.aiTargetY = (Random.nextFloat() - 0.5f) * 600f
-                p.boosting = false
-                continue
+            // Gently steer roaming bots back toward the local player's active zone in the infinite world
+            if (anchor != null && !p.isLocal) {
+                val dx = p.x - anchor.x
+                val dy = p.y - anchor.y
+                if (dx * dx + dy * dy > maxDriftSq) {
+                    p.aiTargetX = anchor.x + (Random.nextFloat() - 0.5f) * 900f
+                    p.aiTargetY = anchor.y + (Random.nextFloat() - 0.5f) * 900f
+                    p.boosting = false
+                    continue
+                }
             }
 
             var threat: SimPlayer? = null
@@ -504,8 +508,8 @@ object SimCombatAndAi {
                         p.aiTargetY = pk.y
                     } else {
                         val ang = Random.nextFloat() * Math.PI.toFloat() * 2f
-                        p.aiTargetX = (p.x + cos(ang) * 420f).coerceIn(-safeWall, safeWall)
-                        p.aiTargetY = (p.y + sin(ang) * 420f).coerceIn(-safeWall, safeWall)
+                        p.aiTargetX = p.x + cos(ang) * 420f
+                        p.aiTargetY = p.y + sin(ang) * 420f
                     }
                     p.boosting = false
                 }

@@ -343,7 +343,7 @@ private fun TutorialCalloutPill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xEB0E1525))
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(PanelBgTop.copy(alpha = 0.96f), PanelBgBottom.copy(alpha = 0.97f))))
             .border(2.5.dp, accent, RoundedCornerShape(18.dp))
             .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -365,7 +365,7 @@ private fun TutorialCalloutPill(
                         fontFamily = FredokaFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0A101D),
+                        color = ComicInk,
                         maxLines = 1
                     )
                 }
@@ -394,7 +394,8 @@ private fun TutorialCalloutPill(
             modifier = Modifier
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(WellBg)
+                .border(1.5.dp, BevelRimHighlight.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                 .clickable(onClick = onSkip)
                 .padding(horizontal = 10.dp)
                 .testTag("tutorial_skip_button"),

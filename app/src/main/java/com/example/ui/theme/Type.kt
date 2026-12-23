@@ -88,6 +88,14 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.ExtraBold)
 )
 
+val OswaldFontFamily = FontFamily(
+    Font(R.font.oswald, FontWeight.Normal),
+    Font(R.font.oswald, FontWeight.Medium),
+    Font(R.font.oswald, FontWeight.SemiBold),
+    Font(R.font.oswald, FontWeight.Bold),
+    Font(R.font.oswald, FontWeight.ExtraBold)
+)
+
 val Typography = Typography(
     displaySmall = TextStyle(
         fontFamily = KavoonFontFamily,

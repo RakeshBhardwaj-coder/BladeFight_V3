@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,13 +7,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
@@ -35,6 +32,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.R
 import com.example.model.MatchSummary
 import com.example.ui.theme.*
 import kotlin.math.PI
@@ -51,29 +50,20 @@ data class LastChanceSnapshot(
     val reviveCost: Int = 250
 )
 
-private val OutcomeBackdrop = Color(0xDC081226)
-private val OutcomePillBg = Color(0xFF0A1428)
-private val OutcomePillBorder = Color(0xFF284375)
-private val GlossyGreenTop = Color(0xFF6EF065)
-private val GlossyGreenBottom = Color(0xFF1DB12D)
-private val GlossyBlueTop = Color(0xFF62C3FF)
-private val GlossyBlueBottom = Color(0xFF1770E6)
-private val RayGold = Color(0xFFFFD84D)
-
 private fun formatLifetime(seconds: Float): String {
     val total = seconds.toInt().coerceAtLeast(0)
     return if (total >= 60) "${total / 60}m" else "${total}s"
 }
 
 /**
- * First-death "Last chance" revive screen with radial 5..1 countdown timer,
- * run summary, Coin Revive (250), Ad Revive, and "No, thanks" skip link.
+ * First-death "Last chance" revive screen inside a beveled slate-blue & gold-trimmed panel
+ * with radial 5..1 countdown timer, escalating Coin Revive, Ad Revive, and "No, thanks" skip.
  */
 @Composable
 fun LastChanceModal(
     snapshot: LastChanceSnapshot,
     countdownSec: Int,
-    countdownProgress: Float, // 1f -> 0f smooth sweep
+    countdownProgress: Float,
     playerCoins: Int,
     onReviveCoins: () -> Unit,
     onReviveAd: () -> Unit,
@@ -85,7 +75,7 @@ fun LastChanceModal(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(OutcomeBackdrop)
+            .background(ModalBackdrop)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .clickable(enabled = false) {},
@@ -93,152 +83,138 @@ fun LastChanceModal(
     ) {
         val isShort = maxHeight < 370.dp
 
-        Column(
+        CartoonPanel(
+            goldTrim = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 500.dp)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isShort) 6.dp else 9.dp)
+                .widthIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
         ) {
-            // Top Header: Bright yellow "Last chance" + white subtitle
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box {
-                    Text(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = if (isShort) 10.dp else 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isShort) 6.dp else 9.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    StudioDisplayTitle(
                         text = "Last chance",
-                        fontFamily = AlfaSlabOneFontFamily,
-                        fontSize = if (isShort) 26.sp else 32.sp,
-                        color = Color(0xFF061024),
-                        modifier = Modifier.offset(x = 2.dp, y = 3.dp)
+                        fontSize = if (isShort) 25.sp else 31.sp,
+                        color = GoldPrimary
                     )
                     Text(
-                        text = "Last chance",
+                        text = "Don't lose your progress",
+                        fontFamily = PoetsenOneFontFamily,
+                        fontSize = if (isShort) 12.5.sp else 14.5.sp,
+                        color = WarmWhite
+                    )
+                }
+
+                // Center Countdown Timer
+                val ringSize = if (isShort) 76.dp else 94.dp
+                Box(
+                    modifier = Modifier.size(ringSize),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokeW = 8.5.dp.toPx()
+                        val pad = strokeW * 0.5f + 2.dp.toPx()
+                        val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
+                        drawCircle(
+                            color = WellBg,
+                            radius = size.minDimension * 0.5f - pad * 0.5f
+                        )
+                        drawArc(
+                            color = CardBg,
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(pad, pad),
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(GoldAmber, GoldPrimary, TealAccent, GoldPrimary)),
+                            startAngle = -90f,
+                            sweepAngle = (countdownProgress.coerceIn(0f, 1f)) * 360f,
+                            useCenter = false,
+                            topLeft = Offset(pad, pad),
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        )
+                    }
+                    Text(
+                        text = "${countdownSec.coerceIn(0, 5)}",
                         fontFamily = AlfaSlabOneFontFamily,
-                        fontSize = if (isShort) 26.sp else 32.sp,
+                        fontSize = if (isShort) 34.sp else 40.sp,
                         color = GoldPrimary
                     )
                 }
-                Text(
-                    text = "Don't lose your progress",
-                    fontFamily = PoetsenOneFontFamily,
-                    fontSize = if (isShort) 13.sp else 15.sp,
-                    color = WarmWhite
-                )
-            }
 
-            // Center Countdown Timer: circular radial progress ring with large yellow digit
-            val ringSize = if (isShort) 78.dp else 96.dp
-            Box(
-                modifier = Modifier.size(ringSize),
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeW = 9.dp.toPx()
-                    val pad = strokeW * 0.5f + 2.dp.toPx()
-                    val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
-                    drawCircle(
-                        color = Color(0xCC0A152B),
-                        radius = size.minDimension * 0.5f - pad * 0.5f
-                    )
-                    drawArc(
-                        color = Color(0xFF1F355E),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        brush = Brush.sweepGradient(listOf(GoldAmber, GoldPrimary, Color(0xFFFEF08A), GoldPrimary)),
-                        startAngle = -90f,
-                        sweepAngle = (countdownProgress.coerceIn(0f, 1f)) * 360f,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                }
-                Text(
-                    text = "${countdownSec.coerceIn(0, 5)}",
-                    fontFamily = AlfaSlabOneFontFamily,
-                    fontSize = if (isShort) 34.sp else 42.sp,
-                    color = GoldPrimary
-                )
-            }
-
-            // Two prominent icon-and-number highlights side by side
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                // Rank & Score Highlight Row
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.EmojiEvents,
-                        contentDescription = "Rank",
-                        tint = GoldPrimary,
-                        modifier = Modifier.size(if (isShort) 24.dp else 28.dp)
-                    )
-                    Text(
-                        text = "${snapshot.rank}",
-                        fontFamily = AlfaSlabOneFontFamily,
-                        fontSize = if (isShort) 20.sp else 23.sp,
-                        color = WarmWhite
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_ui_crown_rank),
+                            contentDescription = "Rank",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(if (isShort) 24.dp else 28.dp)
+                        )
+                        Text(
+                            text = "#${snapshot.rank}",
+                            fontFamily = AlfaSlabOneFontFamily,
+                            fontSize = if (isShort) 19.sp else 22.sp,
+                            color = GoldPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Colorize,
+                            contentDescription = "Score",
+                            tint = TealAccent,
+                            modifier = Modifier.size(if (isShort) 22.dp else 26.dp)
+                        )
+                        Text(
+                            text = "%,d".format(snapshot.score),
+                            fontFamily = AlfaSlabOneFontFamily,
+                            fontSize = if (isShort) 19.sp else 22.sp,
+                            color = WarmWhite
+                        )
+                    }
                 }
+
+                StatsPillGrid2x2(
+                    collected = snapshot.coinsCollected,
+                    lifetimeLabel = formatLifetime(snapshot.lifetimeSeconds),
+                    defeated = snapshot.defeated,
+                    experience = snapshot.experience,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Revive Actions
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Colorize,
-                        contentDescription = "Score",
-                        tint = SkyTop,
-                        modifier = Modifier.size(if (isShort) 23.dp else 27.dp)
-                    )
-                    Text(
-                        text = "%,d".format(snapshot.score),
-                        fontFamily = AlfaSlabOneFontFamily,
-                        fontSize = if (isShort) 20.sp else 23.sp,
-                        color = WarmWhite
-                    )
-                }
-            }
-
-            // 2x2 Grid of dark rounded pill bars with yellow values
-            StatsPillGrid2x2(
-                collected = snapshot.coinsCollected,
-                lifetimeLabel = formatLifetime(snapshot.lifetimeSeconds),
-                defeated = snapshot.defeated,
-                experience = snapshot.experience,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Bottom Revive & Skip Actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    GlossyActionButton(
-                        topColor = if (canAfford) GlossyGreenTop else Color(0xFF475569),
-                        bottomColor = if (canAfford) GlossyGreenBottom else Color(0xFF334155),
+                    ArcadeButton(
+                        topColor = GoldPrimary,
+                        bottomColor = GoldAmber,
                         enabled = canAfford,
                         tag = "last_chance_coin_revive_button",
-                        onClick = {
-                            clickSfx()
-                            onReviveCoins()
-                        },
+                        onClick = onReviveCoins,
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(if (isShort) 48.dp else 54.dp)
                     ) {
                         GoldCoinDot(size = 20.dp)
@@ -246,53 +222,49 @@ fun LastChanceModal(
                         Text(
                             text = "${snapshot.reviveCost}",
                             fontFamily = AlfaSlabOneFontFamily,
-                            fontSize = 19.sp,
-                            color = WarmWhite,
+                            fontSize = 18.sp,
+                            color = if (canAfford) GoldDarkText else SubtleSlate,
                             maxLines = 1
                         )
                     }
 
-                    // Subtle white "No, thanks" text link below left button
-                    Box(
+                    ArcadeButton(
+                        topColor = EmeraldTop,
+                        bottomColor = EmeraldBottom,
+                        tag = "last_chance_ad_revive_button",
+                        onClick = onReviveAd,
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                clickSfx()
-                                onSkip()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("last_chance_skip_button"),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .height(if (isShort) 48.dp else 54.dp)
                     ) {
-                        Text(
-                            text = "No, thanks",
-                            fontFamily = PoetsenOneFontFamily,
-                            fontSize = 13.5.sp,
-                            color = WarmWhite.copy(alpha = 0.82f),
-                            textDecoration = TextDecoration.Underline,
-                            maxLines = 1
+                        Icon(
+                            imageVector = Icons.Rounded.OndemandVideo,
+                            contentDescription = "Watch Ad to Revive",
+                            tint = EmeraldDarkText,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
 
-                GlossyActionButton(
-                    topColor = GlossyGreenTop,
-                    bottomColor = GlossyGreenBottom,
-                    tag = "last_chance_ad_revive_button",
-                    onClick = {
-                        clickSfx()
-                        onReviveAd()
-                    },
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(if (isShort) 48.dp else 54.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            clickSfx()
+                            onSkip()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("last_chance_skip_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.OndemandVideo,
-                        contentDescription = "Watch Ad to Revive",
-                        tint = WarmWhite,
-                        modifier = Modifier.size(28.dp)
+                    Text(
+                        text = "No, thanks",
+                        fontFamily = PoetsenOneFontFamily,
+                        fontSize = 14.sp,
+                        color = MutedSlate,
+                        textDecoration = TextDecoration.Underline,
+                        maxLines = 1
                     )
                 }
             }
@@ -301,14 +273,13 @@ fun LastChanceModal(
 }
 
 /**
- * Final death "Result" screen featuring glowing rotating rays behind a gold trophy
- * with the final rank inside a white crown badge, sword score pill, 2x2 stats grid,
- * glossy blue Share button, and glossy green Ad-Boosted Restart button.
+ * Final death "Result" screen inside a beveled slate-blue & gold-trimmed frame
+ * featuring glowing rotating rays behind our generated 2D cartoon gold Trophy & Crown badge.
  */
 @Composable
 fun ResultOutcomeModal(
     summary: MatchSummary,
-    onShare: () -> Unit,
+    onShare: () -> Unit = {},
     onBoostedRestart: () -> Unit,
     onLeave: () -> Unit
 ) {
@@ -337,7 +308,7 @@ fun ResultOutcomeModal(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(OutcomeBackdrop)
+            .background(ModalBackdrop)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .clickable(enabled = false) {},
@@ -345,46 +316,24 @@ fun ResultOutcomeModal(
     ) {
         val isShort = maxHeight < 370.dp
 
-        // Subtle top-right Menu button so user can always navigate back home
-        ArcadeIconButton(
-            icon = Icons.Rounded.Home,
-            contentDescription = "Main Menu",
-            bgColor = Color(0xCC0D1B38),
-            tint = WarmWhite,
-            tag = "death_leave_button",
-            onClick = onLeave,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 2.dp, end = 2.dp)
-        )
-
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .widthIn(max = 510.dp)
+                .padding(bottom = if (isShort) 68.dp else 80.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isShort) 5.dp else 8.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isShort) 4.dp else 7.dp)
         ) {
-            // Top Header: Bright yellow "Result"
-            Box {
-                Text(
-                    text = "Result",
-                    fontFamily = AlfaSlabOneFontFamily,
-                    fontSize = if (isShort) 27.sp else 34.sp,
-                    color = Color(0xFF061024),
-                    modifier = Modifier.offset(x = 2.dp, y = 3.dp)
-                )
-                Text(
-                    text = "Result",
-                    fontFamily = AlfaSlabOneFontFamily,
-                    fontSize = if (isShort) 27.sp else 34.sp,
-                    color = GoldPrimary
-                )
-            }
+            StudioDisplayTitle(
+                text = "Result",
+                fontSize = if (isShort) 27.sp else 34.sp,
+                color = GoldPrimary
+            )
 
-            // Center Gold Trophy with Glowing Rays & White Crown Rank Badge
-            val trophyBoxSize = if (isShort) 110.dp else 132.dp
+            // Centerpiece 2D Cartoon Trophy with Glowing Warm Gold Rays & Crown Rank Pill
+            val trophyBoxSize = if (isShort) 108.dp else 130.dp
             Box(
                 modifier = Modifier.size(trophyBoxSize),
                 contentAlignment = Alignment.Center
@@ -392,17 +341,15 @@ fun ResultOutcomeModal(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val c = Offset(size.width * 0.5f, size.height * 0.5f)
                     val maxR = size.minDimension * 0.52f
-                    // Soft radial glow
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(RayGold.copy(alpha = 0.45f), RayGold.copy(alpha = 0.14f), Color.Transparent),
+                            colors = listOf(GoldPrimary.copy(alpha = 0.42f), GoldAmber.copy(alpha = 0.14f), Color.Transparent),
                             center = c,
                             radius = maxR
                         ),
                         radius = maxR,
                         center = c
                     )
-                    // Rotating sun rays
                     val rayCount = 10
                     rotate(degrees = rayAngle, pivot = c) {
                         for (i in 0 until rayCount) {
@@ -414,85 +361,98 @@ fun ResultOutcomeModal(
                                 lineTo(c.x + cos(a2) * maxR, c.y + sin(a2) * maxR)
                                 close()
                             }
-                            drawPath(p, color = RayGold.copy(alpha = 0.24f))
+                            drawPath(p, color = GoldPrimary.copy(alpha = 0.22f))
                         }
                     }
                 }
 
-                // Large glossy gold trophy icon
-                Icon(
-                    imageVector = Icons.Rounded.EmojiEvents,
+                Image(
+                    painter = painterResource(id = R.drawable.img_ui_trophy),
                     contentDescription = "Final Trophy",
-                    tint = GoldAmber,
-                    modifier = Modifier
-                        .size(if (isShort) 82.dp else 98.dp)
-                        .offset(y = 3.dp)
-                )
-                Icon(
-                    imageVector = Icons.Rounded.EmojiEvents,
-                    contentDescription = null,
-                    tint = GoldPrimary,
-                    modifier = Modifier.size(if (isShort) 78.dp else 94.dp)
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(if (isShort) 86.dp else 104.dp)
                 )
 
-                // White crown badge sitting on the trophy displaying final rank number
-                Box(
+                // Rank Crown Pill anchored at bottom of trophy
+                Row(
                     modifier = Modifier
-                        .offset(y = if (isShort) (-11).dp else (-14).dp)
-                        .shadow(4.dp, RoundedCornerShape(10.dp))
+                        .align(Alignment.BottomCenter)
+                        .offset(y = (-2).dp)
+                        .shadow(5.dp, RoundedCornerShape(10.dp))
                         .clip(RoundedCornerShape(10.dp))
-                        .background(WarmWhite)
-                        .border(2.dp, Color(0xFF0B1528), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
+                        .background(WellBg)
+                        .border(2.dp, GoldTrim, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 9.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_ui_crown_rank),
+                        contentDescription = "Rank",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "#$finalRank",
+                        fontFamily = AlfaSlabOneFontFamily,
+                        fontSize = if (isShort) 13.sp else 15.sp,
+                        color = GoldPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Final Score pill + Bonus Coins pill side by side
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(WellBg)
+                        .border(2.dp, BevelRimHighlight, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Colorize,
+                        contentDescription = "Final Score",
+                        tint = TealAccent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = "%,d".format(summary.score),
+                        fontFamily = AlfaSlabOneFontFamily,
+                        fontSize = if (isShort) 17.sp else 20.sp,
+                        color = WarmWhite,
+                        maxLines = 1
+                    )
+                }
+
+                if (summary.coinsEarned > 0) {
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.verticalGradient(listOf(PanelBgTop, PanelBgBottom)))
+                            .border(2.dp, GoldTrim, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WorkspacePremium,
-                            contentDescription = "Rank",
-                            tint = GoldAmber,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        GoldCoinDot(size = 18.dp)
                         Text(
-                            text = "$finalRank",
+                            text = "+%,d coins".format(summary.coinsEarned),
                             fontFamily = AlfaSlabOneFontFamily,
                             fontSize = if (isShort) 14.sp else 16.sp,
-                            color = Color(0xFF0B1528),
+                            color = GoldPrimary,
                             maxLines = 1
                         )
                     }
                 }
             }
 
-            // Dark pill below trophy showing sword icon + bold white final score
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(OutcomePillBg)
-                    .border(2.dp, OutcomePillBorder, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 18.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Colorize,
-                    contentDescription = "Final Score",
-                    tint = SkyTop,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "%,d".format(summary.score),
-                    fontFamily = AlfaSlabOneFontFamily,
-                    fontSize = if (isShort) 18.sp else 21.sp,
-                    color = WarmWhite,
-                    maxLines = 1
-                )
-            }
-
-            // 2x2 Match Summary Grid
             StatsPillGrid2x2(
                 collected = summary.coinsEarned,
                 lifetimeLabel = formatLifetime(summary.survivalTime),
@@ -500,101 +460,45 @@ fun ResultOutcomeModal(
                 experience = summary.xpEarned,
                 modifier = Modifier.fillMaxWidth()
             )
-
-            // Bottom Action Buttons: Share (Blue) & Boosted Restart (Green with top-right perk badge)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left Button: Custom glossy Share icon button
-                Box(
-                    modifier = Modifier
-                        .weight(0.28f)
-                        .minimumInteractiveComponentSize()
-                        .height(if (isShort) 58.dp else 66.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            clickSfx()
-                            onShare()
-                        }
-                        .testTag("result_share_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = com.example.R.drawable.ic_ui_share),
-                        contentDescription = "Share Result",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxHeight()
-                    )
-                }
-
-                // Right Button: Custom glossy orange RESTART button with "+ [Magnet, Speed, Zoom]" badge
-                Box(modifier = Modifier.weight(0.72f)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .height(if (isShort) 62.dp else 72.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable {
-                                clickSfx()
-                                onBoostedRestart()
-                            }
-                            .testTag("play_again_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = com.example.R.drawable.btn_ui_restart),
-                            contentDescription = "Restart with Boosts",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    // Small top-right power-up badge: "+ [Magnet, Speed, Zoom]"
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = (-6).dp, y = (-11).dp)
-                            .shadow(4.dp, RoundedCornerShape(999.dp))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF0A1428))
-                            .border(1.8.dp, WarmWhite, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "+",
-                            fontFamily = AlfaSlabOneFontFamily,
-                            fontSize = 11.sp,
-                            color = GoldPrimary
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Attractions,
-                            contentDescription = "Magnet Boost",
-                            tint = Color(0xFFFB7185),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = "Speed Boost",
-                            tint = GoldPrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomOutMap,
-                            contentDescription = "Zoom Boost",
-                            tint = SkyTop,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-            }
         }
+
+        // Bottom-Center Action Button: Restart
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 2.dp)
+                .minimumInteractiveComponentSize()
+                .width(if (isShort) 176.dp else 206.dp)
+                .height(if (isShort) 60.dp else 68.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .clickable {
+                    clickSfx()
+                    onBoostedRestart()
+                }
+                .testTag("play_again_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.btn_ui_restart),
+                contentDescription = "Restart",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        ArcadeIconButton(
+            icon = Icons.Rounded.Home,
+            contentDescription = "Main Menu",
+            bgColor = CardBg,
+            tint = GoldPrimary,
+            borderColor = GoldTrim,
+            tag = "death_leave_button",
+            onClick = onLeave,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(10f)
+                .padding(top = 2.dp, end = 2.dp)
+        )
     }
 }
 
@@ -614,12 +518,14 @@ private fun StatsPillGrid2x2(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutcomeStatPill(
-                label = "Collected:",
-                value = "$collected",
-                showCoin = true,
-                modifier = Modifier.weight(1f)
-            )
+            if (collected > 0) {
+                OutcomeStatPill(
+                    label = "Collected:",
+                    value = "$collected coins",
+                    showCoin = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             OutcomeStatPill(
                 label = "Defeated:",
                 value = "$defeated",
@@ -656,9 +562,9 @@ private fun OutcomeStatPill(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(OutcomePillBg)
-            .border(1.8.dp, OutcomePillBorder, RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brush.verticalGradient(listOf(CardBg, CardBgBottom)))
+            .border(1.8.dp, BevelRimHighlight.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -684,55 +590,6 @@ private fun OutcomeStatPill(
                 fontSize = 14.sp,
                 color = GoldPrimary,
                 maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun GlossyActionButton(
-    topColor: Color,
-    bottomColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    tag: String? = null,
-    content: @Composable RowScope.() -> Unit
-) {
-    val shape = RoundedCornerShape(18.dp)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = shape,
-        color = Color.Transparent,
-        border = BorderStroke(2.5.dp, WarmWhite),
-        shadowElevation = 6.dp,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .let { if (tag != null) it.testTag(tag) else it }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
-        ) {
-            // Glossy top highlight strip
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.42f)
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.24f))
-                    .align(Alignment.TopCenter)
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-                content = content
             )
         }
     }

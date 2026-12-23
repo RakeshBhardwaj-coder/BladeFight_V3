@@ -40,7 +40,7 @@ fun ArenaCanvas(
     isDemo: Boolean,
     paused: Boolean,
     reducedParticles: Boolean,
-    tileId: String = "obsidian_grid",
+    tileId: String = "purple_marble",
     coinStyleId: String = "classic_gold",
     propId: String = "none_props",
     fixedJoystick: Boolean = false,
@@ -199,28 +199,6 @@ fun ArenaCanvas(
                         color = Color.White.copy(alpha = 0.35f),
                         radius = joyThumbRadiusPx * 0.42f,
                         center = Offset(thumb.x - joyThumbRadiusPx * 0.18f, thumb.y - joyThumbRadiusPx * 0.18f)
-                    )
-                } else {
-                    val idleCenter = Offset(
-                        x = size.width - with(density) { 96.dp.toPx() },
-                        y = size.height - with(density) { 78.dp.toPx() }
-                    )
-                    val ringStroke = with(density) { 2.5.dp.toPx() }
-                    drawCircle(
-                        color = Color(0xFF0A1428).copy(alpha = 0.22f),
-                        radius = joyMaxRadiusPx * 0.88f,
-                        center = idleCenter
-                    )
-                    drawCircle(
-                        color = Color(0xFFFF8E2B).copy(alpha = 0.72f),
-                        radius = joyMaxRadiusPx * 0.88f,
-                        center = idleCenter,
-                        style = Stroke(width = ringStroke)
-                    )
-                    drawCircle(
-                        color = Color(0xFFFF8E2B).copy(alpha = 0.80f),
-                        radius = joyThumbRadiusPx * 0.78f,
-                        center = idleCenter
                     )
                 }
             }

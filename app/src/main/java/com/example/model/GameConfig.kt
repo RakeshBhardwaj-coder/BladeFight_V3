@@ -3,7 +3,12 @@ package com.example.model
 import kotlin.math.min
 
 object GameConstants {
+    const val INFINITE_ARENA = true
     const val ARENA_RADIUS = 4200f
+    const val RADAR_RANGE = 2200f
+    const val PICKUP_SPAWN_RADIUS = 1900f
+    const val ENTITY_DESPAWN_RADIUS = 2900f
+    const val BOT_RECENTER_RADIUS = 2400f
     const val MAX_ROOM_PARTICIPANTS = 10
     const val MATCH_DURATION_SECONDS = 480f
     const val ZONE_SHRINK_AT_REMAINING_SECONDS = 240f
@@ -193,10 +198,12 @@ object GameCatalog {
     )
 
     val SHOP_UPGRADES = listOf(
-        ShopUpgradeDef("forge", "Blade DMG", "flame", 5, "+15%", listOf(400, 1500, 4500, 12000, 30000), listOf(1, 1, 2, 3, 4)),
-        ShopUpgradeDef("blades", "Start Blades", "swords", 3, "+50%", listOf(800, 4500, 18000), listOf(1, 2, 4)),
-        ShopUpgradeDef("boots", "Move Speed", "speed", 5, "+10%", listOf(350, 1300, 4000, 10500, 26000), listOf(1, 1, 2, 3, 4)),
-        ShopUpgradeDef("crit", "Crit Power", "crit", 5, "+10%", listOf(450, 1700, 5000, 13500, 32000), listOf(1, 1, 2, 3, 4))
+        ShopUpgradeDef("boots", "Move Speed", "speed", 5, "+8% SPD", listOf(350, 1300, 4000, 10500, 26000), listOf(1, 1, 2, 3, 4)),
+        ShopUpgradeDef("shield", "Defense Shield", "shield", 5, "+0.8s SHD", listOf(450, 1600, 4800, 12500, 29000), listOf(1, 1, 2, 3, 4)),
+        ShopUpgradeDef("tempo", "Speed Timing", "timer", 5, "+4s BST", listOf(400, 1500, 4500, 12000, 28000), listOf(1, 1, 2, 3, 4)),
+        ShopUpgradeDef("magnet", "Magnet Power", "magnet", 5, "+22% MAG", listOf(350, 1400, 4200, 11000, 26000), listOf(1, 1, 2, 3, 4)),
+        ShopUpgradeDef("blades", "Start Blades", "swords", 3, "+1 BLD", listOf(800, 4500, 18000), listOf(1, 2, 4)),
+        ShopUpgradeDef("forge", "Spin Speed", "flame", 5, "+10% SPN", listOf(400, 1500, 4500, 12000, 30000), listOf(1, 1, 2, 3, 4))
     )
 
     val RUN_PERKS = listOf(
@@ -224,13 +231,24 @@ object GameCatalog {
     )
 
     val TAUNT_OPTIONS = listOf(
-        TauntDef("better_luck", "Better luck next time!", 0),
         TauntDef("too_slow", "Too slow!", 0),
-        TauntDef("blade_win", "Blade Win!", 0),
-        TauntDef("see_you", "See you again!", 150),
-        TauntDef("skill_issue", "Skill issue!", 300),
-        TauntDef("try_harder", "Try harder!", 500),
-        TauntDef("your_turn", "Your turn to die!", 750)
+        TauntDef("easy", "Easy!", 0),
+        TauntDef("too_easy", "Too easy!", 0),
+        TauntDef("free_blades", "Thanks for the free blades!", 0),
+        TauntDef("next_round", "See you in the next round!", 0),
+        TauntDef("close_one", "That was a close one!", 0),
+        TauntDef("next_spawn", "Better luck next spawn!", 0),
+        TauntDef("did_that_hurt", "Did that hurt?", 0),
+        TauntDef("practice_perfect", "Practice makes perfect!", 0),
+        TauntDef("slice_dice", "Slice, dice, and done!", 0),
+        TauntDef("well_played", "Well played!", 0),
+        TauntDef("great_fight", "Great fight!", 0),
+        TauntDef("goodbye", "Goodbye!", 0),
+        TauntDef("catch_me", "Catch me if you can!", 0),
+        TauntDef("so_close", "So close!", 0),
+        TauntDef("what_a_match", "What a match!", 0),
+        TauntDef("dropped_something", "Oops! You dropped something!", 0),
+        TauntDef("respect", "Respect!", 0)
     )
 
     val BOT_NAMES = listOf(

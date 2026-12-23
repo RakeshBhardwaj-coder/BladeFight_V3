@@ -16,7 +16,7 @@ import kotlin.math.sin
 object BladePhysics {
     const val STARTING_SWORDS = 5
     const val MAX_VISUAL_SWORDS = 60
-    const val UNIFORM_SWORD_LEN = 46f
+    const val UNIFORM_SWORD_LEN = 56f
 
     // Controlled logarithmic scaling — never fills the mobile screen even at 100,000 swords
     const val BASE_BODY_RADIUS = 22f

@@ -118,6 +118,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var bannerJob: Job? = null
     private var killConfirmJob: Job? = null
     private var launchJob: Job? = null
+    private var coinReviveCount: Int = 0
     private var respawnJob: Job? = null
     private var lastBtSendMs: Long = 0L
 
@@ -218,13 +219,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         battleSimulation.setLocalName(clean)
     }
 
+    private var settingsSaveJob: Job? = null
+
     fun updateSettings(patch: (PlayerSettings) -> PlayerSettings) {
         val cur = _profile.value
         val nextSettings = patch(cur.settings)
         val next = cur.copy(settings = nextSettings)
-        saveAndApplyProfile(next)
+        _profile.value = next
         soundEngine.applySettings(nextSettings)
         haptics.enabled = nextSettings.vibrationEnabled
+        settingsSaveJob?.cancel()
+        settingsSaveJob = viewModelScope.launch {
+            delay(140)
+            val saved = repository.saveProfile(_profile.value)
+            _profile.value = saved
+        }
     }
 
     fun toggleOrientation() {
@@ -363,13 +372,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             },
             onAdNotReady = {
                 showBanner("Loading rewarded video... please tap again shortly!")
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
             }
         )
     }
 
-    fun loginProfile(name: String) {
-        val clean = ProgressionSystem.sanitizeUsername(name)
+    fun syncGoogleUser(
+        uid: String,
+        displayName: String?,
+        email: String?,
+        silent: Boolean = false
+    ) {
         val cur = _profile.value
+        val resolvedName = when {
+            cur.customName && cur.username.isNotBlank() -> cur.username
+            !displayName.isNullOrBlank() -> ProgressionSystem.sanitizeUsername(displayName)
+            else -> cur.username
+        }
+        val cleanEmail = email?.trim().orEmpty()
         val grantBonus = !cur.loginBonusClaimed
         val inTutorial = !cur.tutorialCompleted && cur.tutorialStep == PlayerProfile.TUTORIAL_LOGIN
         val nextStep = if (inTutorial) {
@@ -381,15 +403,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             cur.tutorialStep
         }
+
+        val alreadySyncedSame = cur.isLoggedIn &&
+            cur.uid == uid &&
+            cur.email == cleanEmail &&
+            cur.authProvider == "google" &&
+            !grantBonus
+        if (alreadySyncedSame) return
+
         val baseNext = cur.copy(
-            username = clean,
-            customName = true,
+            uid = uid.ifBlank { cur.uid },
+            username = resolvedName,
+            customName = cur.customName || !displayName.isNullOrBlank(),
+            email = cleanEmail,
+            authProvider = "google",
             isLoggedIn = true,
             loginBonusClaimed = true,
             tutorialStep = nextStep
         )
-        demoSimulation.setLocalName(clean)
-        battleSimulation.setLocalName(clean)
+        demoSimulation.setLocalName(resolvedName)
+        battleSimulation.setLocalName(resolvedName)
 
         if (grantBonus) {
             viewModelScope.launch {
@@ -398,7 +431,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     coinsDelta = PlayerProfile.LOGIN_BONUS_COINS,
                     xpDelta = 20,
                     itemKey = "login_bonus",
-                    description = "Fighter Login Bonus (+${PlayerProfile.LOGIN_BONUS_COINS} Coins)",
+                    description = "Google Sign-In Bonus (+${PlayerProfile.LOGIN_BONUS_COINS} Coins)",
                     type = "login_bonus"
                 )
                 _profile.value = saved
@@ -408,28 +441,58 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     resolveColorTheme(saved),
                     saved.username
                 )
-                soundEngine.play("coin")
-                haptics.tap()
-                showBanner("Welcome $clean! +${PlayerProfile.LOGIN_BONUS_COINS} Login Bonus Coins!")
-                if (inTutorial && _activeModal.value == ActiveModal.ACCOUNT) {
-                    delay(450)
-                    if (_activeModal.value == ActiveModal.ACCOUNT) _activeModal.value = null
+                if (!silent) {
+                    soundEngine.play("coin")
+                    haptics.tap()
+                    showBanner("Signed in with Google! +${PlayerProfile.LOGIN_BONUS_COINS} Bonus Coins!")
+                    if (inTutorial && _activeModal.value == ActiveModal.ACCOUNT) {
+                        delay(450)
+                        if (_activeModal.value == ActiveModal.ACCOUNT) _activeModal.value = null
+                    }
                 }
             }
         } else {
-            soundEngine.play("click")
             saveAndApplyProfile(baseNext)
-            showBanner("Logged in as $clean")
-            if (inTutorial && _activeModal.value == ActiveModal.ACCOUNT) {
-                _activeModal.value = null
+            if (!silent) {
+                soundEngine.play("click")
+                showBanner("Signed in as $resolvedName")
+                if (inTutorial && _activeModal.value == ActiveModal.ACCOUNT) {
+                    _activeModal.value = null
+                }
             }
         }
     }
 
-    fun logoutProfile() {
+    fun onGoogleSignedOut() {
+        val cur = _profile.value
+        if (!cur.isLoggedIn && cur.authProvider == "guest") return
         soundEngine.play("click")
-        saveAndApplyProfile(_profile.value.copy(isLoggedIn = false))
-        showBanner("Logged out")
+        saveAndApplyProfile(
+            cur.copy(
+                isLoggedIn = false,
+                email = "",
+                authProvider = "guest"
+            )
+        )
+        showBanner("Signed out to Guest Mode")
+    }
+
+    fun loginProfile(name: String) {
+        val clean = ProgressionSystem.sanitizeUsername(name)
+        val cur = _profile.value
+        val baseNext = cur.copy(
+            username = clean,
+            customName = true
+        )
+        demoSimulation.setLocalName(clean)
+        battleSimulation.setLocalName(clean)
+        soundEngine.play("click")
+        saveAndApplyProfile(baseNext)
+        showBanner("Fighter tag saved: $clean")
+    }
+
+    fun logoutProfile() {
+        onGoogleSignedOut()
     }
 
     fun skipTutorial() {
@@ -481,6 +544,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             onUserEarnedReward = { unlockMapWithReward(map) },
             onAdNotReady = {
                 showBanner("Loading ad... please tap again shortly!")
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
             }
         )
     }
@@ -645,6 +711,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             onUserEarnedReward = { unlockSkinWithReward(skin) },
             onAdNotReady = {
                 showBanner("Loading ad... please tap again shortly!")
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
             }
         )
     }
@@ -686,6 +755,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             onUserEarnedReward = { applySwordUpgrade(skin, payWithCoins = false) },
             onAdNotReady = {
                 showBanner("Loading ad... please tap again shortly!")
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
             }
         )
     }
@@ -776,6 +848,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             onUserEarnedCoins = { _ -> applyRewardedPowerBoost(upg) },
             onAdNotReady = {
                 showBanner("Loading ad... please tap again shortly!")
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
             }
         )
     }
@@ -880,6 +955,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _respawnCountdown.value = null
         _reviveProgress.value = 1f
         _paused.value = false
+        coinReviveCount = 0
 
         var p = _profile.value
         if (!p.tutorialCompleted && p.tutorialStep >= PlayerProfile.TUTORIAL_PLAY_READY) {
@@ -901,7 +977,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
             _loadingState.value = LoadingCountdownState(
                 active = true,
-                stage = "Forging Arena...",
+                stage = "Preparing Arena...",
                 progress = 20,
                 countdownLabel = null,
                 mapName = resolvedMapName,
@@ -911,7 +987,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             delay(220)
             _loadingState.value = LoadingCountdownState(
                 active = true,
-                stage = "Deploying Blades...",
+                stage = "Sharpening Blades...",
                 progress = 55,
                 countdownLabel = null,
                 mapName = resolvedMapName,
@@ -919,12 +995,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 fighterCount = 0
             )
 
+            val roomLimit = if (friendsOnly) friendBots.coerceIn(1, 4) else 4
             battleSimulation = LocalSimulation(
                 isDemo = false,
                 mapId = targetMap,
-                maxBots = if (friendsOnly) friendBots.coerceAtLeast(1) else 9,
-                friendSlots = friendBots,
-                friendsOnly = friendsOnly
+                maxBots = if (friendsOnly) 0 else 9,
+                friendSlots = if (friendsOnly) 0 else friendBots,
+                friendsOnly = friendsOnly,
+                roomMaxPlayers = roomLimit
             )
             battleSimulation.startNewMatch(
                 playerName = p.username,
@@ -933,7 +1011,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 colorTheme = resolveColorTheme(p),
                 deathMessage = p.deathMessage,
                 roomCode = roomCode,
-                skillLevel = p.accountLevel
+                skillLevel = p.accountLevel,
+                shopUpgrades = p.shopUpgrades
             )
             if (boostedStart) {
                 battleSimulation.applyStartBoosts(20f)
@@ -945,24 +1024,30 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 Triple("3", 72, 650L),
                 Triple("2", 84, 650L),
                 Triple("1", 94, 650L),
-                Triple("GO!", 100, 380L)
+                Triple("FIGHT!", 100, 380L)
             )) {
                 _loadingState.value = LoadingCountdownState(
                     active = true,
-                    stage = if (digit == "GO!") "Match Live!" else "Arena Ready",
+                    stage = when (digit) {
+                        "3" -> "Get Ready!"
+                        "2" -> "Steady Your Blades..."
+                        "1" -> "Lock In!"
+                        else -> "Battle Live!"
+                    },
                     progress = pct,
                     countdownLabel = digit,
                     mapName = resolvedMapName,
                     modeLabel = resolvedModeLabel,
                     fighterCount = totalFighters
                 )
-                soundEngine.play(if (digit == "GO!") "tierUp" else "click")
+                soundEngine.play(if (digit == "FIGHT!") "tierUp" else "click")
                 delay(waitMs)
             }
 
             _loadingState.value = LoadingCountdownState(false)
             _screen.value = ScreenMode.PLAYING
             soundEngine.setTheme("battle")
+            soundEngine.play("shield")
         }
     }
 
@@ -1102,6 +1187,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _deathSummary.value = null
         _killerSpotlight.value = null
         _killConfirm.value = null
+        coinReviveCount = 0
         val cur = _profile.value
         val nextStep = nextStepAfterFirstMatch(cur)
         if (nextStep != cur.tutorialStep) {
@@ -1113,7 +1199,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun activatePowerUp(kind: String) {
         if (battleSimulation.activatePowerUp(kind)) {
-            soundEngine.play("levelUp")
+            soundEngine.play(if (kind == "shield") "shield" else "levelUp")
             haptics.tap()
             _hud.value = battleSimulation.getHudSnapshot()
         } else {
@@ -1124,6 +1210,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun triggerLastChanceRevive() {
         if (respawnJob?.isActive == true || battleSimulation.matchEnded) return
         val local = battleSimulation.findLocalPlayer() ?: return
+        val nextReviveCost = 250 * (coinReviveCount + 1)
         val snap = com.example.ui.screens.LastChanceSnapshot(
             rank = battleSimulation.savedDeathRank,
             score = battleSimulation.savedDeathScore,
@@ -1131,10 +1218,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             lifetimeSeconds = battleSimulation.matchTime,
             defeated = local.kills,
             experience = (battleSimulation.savedDeathScore / 10 + local.kills * 15),
-            reviveCost = 250
+            reviveCost = nextReviveCost
         )
         _deathSummary.value = null
         _lastChance.value = snap
+        adMobManager.loadRespawnAd()
+        startLastChanceCountdown()
+    }
+
+    private fun startLastChanceCountdown() {
+        respawnJob?.cancel()
         _reviveProgress.value = 1f
         respawnJob = viewModelScope.launch {
             val totalMs = 5000L
@@ -1165,6 +1258,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Need ${snap.reviveCost} coins to revive!")
             return
         }
+        coinReviveCount += 1
         respawnJob?.cancel()
         _lastChance.value = null
         _respawnCountdown.value = null
@@ -1182,35 +1276,44 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         battleSimulation.reviveLocalPlayerInPlace()
         _hud.value = battleSimulation.getHudSnapshot()
-        soundEngine.play("levelUp")
+        soundEngine.play("shield")
         haptics.tap()
     }
 
     fun reviveWithAd(activity: Activity?) {
         if (_lastChance.value == null) return
-        // Pause countdown timer while ad displays
+        // Pause countdown timer while skippable ad displays and revive at death spot on close
         respawnJob?.cancel()
-        adMobManager.showRewardedCoinsAd(
+        var reviveHandled = false
+
+        fun completeReviveAtDeathSpot() {
+            if (reviveHandled) return
+            reviveHandled = true
+            _lastChance.value = null
+            _respawnCountdown.value = null
+            _killerSpotlight.value = null
+            battleSimulation.reviveLocalPlayerInPlace()
+            _hud.value = battleSimulation.getHudSnapshot()
+            soundEngine.play("shield")
+            haptics.tap()
+        }
+
+        adMobManager.showRespawnAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
-            onAfterDismiss = { soundEngine.resume() },
-            onUserEarnedCoins = {
-                _lastChance.value = null
-                _respawnCountdown.value = null
-                _killerSpotlight.value = null
-                battleSimulation.reviveLocalPlayerInPlace()
-                _hud.value = battleSimulation.getHudSnapshot()
-                soundEngine.play("levelUp")
-                haptics.tap()
+            onAfterDismiss = {
+                soundEngine.resume()
+                completeReviveAtDeathSpot()
             },
             onAdNotReady = {
                 showBanner("Ad unavailable — reviving now!")
-                _lastChance.value = null
-                _respawnCountdown.value = null
-                _killerSpotlight.value = null
-                battleSimulation.reviveLocalPlayerInPlace()
-                _hud.value = battleSimulation.getHudSnapshot()
-                soundEngine.play("levelUp")
+                completeReviveAtDeathSpot()
+            },
+            onBlocked = { msg ->
+                showBanner(msg)
+                if (!adState.value.adShowing && _lastChance.value != null) {
+                    startLastChanceCountdown()
+                }
             }
         )
     }
@@ -1228,19 +1331,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun restartWithBoostAd(activity: Activity?) {
+    fun restartMatch() {
         soundEngine.play("click")
-        adMobManager.showRewardedCoinsAd(
-            activity = activity,
-            onBeforeShow = { soundEngine.pause() },
-            onAfterDismiss = { soundEngine.resume() },
-            onUserEarnedCoins = {
-                startSoloMatch(boostedStart = true)
-            },
-            onAdNotReady = {
-                startSoloMatch(boostedStart = true)
-            }
-        )
+        startSoloMatch(boostedStart = false)
+    }
+
+    fun restartWithBoostAd(activity: Activity?) {
+        restartMatch()
     }
 
     fun executeAutoRespawn() {

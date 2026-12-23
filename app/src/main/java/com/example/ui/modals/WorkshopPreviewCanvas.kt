@@ -7,10 +7,14 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -20,13 +24,18 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.engine.SpriteAtlasManager
 import com.example.model.ArenaPropDef
 import com.example.model.ArenaTileDef
 import com.example.model.CoinStyleDef
 import com.example.model.CustomFaceConfig
+import com.example.ui.canvas.BubbleArenaTexture
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -83,6 +92,12 @@ fun WorkshopLivePreview(
     val path = remember { Path() }
     val srcRect = remember { Rect() }
     val dstRect = remember { RectF() }
+    val context = LocalContext.current
+    val marblePaint = remember(context, tileDef.pattern) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, tileDef.pattern)
+        }
+    }
 
     var orbitAngle by remember { mutableFloatStateOf(0f) }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
@@ -118,40 +133,8 @@ fun WorkshopLivePreview(
             val lineInt = tileDef.lineColor.toInt()
             val borderInt = tileDef.borderColor.toInt()
 
-            // 1. Selected Floor Tile Background
-            canvas.drawColor(baseInt)
-            val tileSize = (minDim * 0.165f).coerceIn(28f, 64f)
-            val cols = (w / tileSize).toInt() + 2
-            val rows = (h / tileSize).toInt() + 2
-
-            if (tileDef.pattern != "grid") {
-                fillPaint.color = altInt
-                for (r in 0 until rows) {
-                    for (col in 0 until cols) {
-                        if ((r + col) and 1 == 0) {
-                            val left = col * tileSize
-                            val top = r * tileSize
-                            canvas.drawRect(left, top, left + tileSize, top + tileSize, fillPaint)
-                        }
-                    }
-                }
-            }
-
-            strokePaint.color = android.graphics.Color.argb(
-                if (tileDef.pattern == "grid") 78 else 52,
-                android.graphics.Color.red(lineInt),
-                android.graphics.Color.green(lineInt),
-                android.graphics.Color.blue(lineInt)
-            )
-            strokePaint.strokeWidth = 2f
-            for (col in 0..cols) {
-                val x = col * tileSize
-                canvas.drawLine(x, 0f, x, h, strokePaint)
-            }
-            for (r in 0..rows) {
-                val y = r * tileSize
-                canvas.drawLine(0f, y, w, y, strokePaint)
-            }
+            // 1. Selected Floor Tile Background (seamless marble)
+            canvas.drawRect(0f, 0f, w, h, marblePaint)
 
             // Subtle arena spotlight ring around player
             strokePaint.color = android.graphics.Color.argb(
@@ -199,7 +182,7 @@ fun WorkshopLivePreview(
             canvas.drawCircle(cx, cy, ringR, strokePaint)
 
             val swordCount = 10
-            val swordLen = minDim * 0.205f
+            val swordLen = minDim * 0.245f
             val swordScale = swordLen / swordBmp.height.toFloat().coerceAtLeast(1f)
             val stepAngle = (PI.toFloat() * 2f) / swordCount.toFloat()
             val halfW = -swordBmp.width * 0.5f
@@ -453,26 +436,15 @@ private fun drawPreviewProp(
 
 @Composable
 fun TileSwatchIcon(tile: ArenaTileDef, size: Dp = 44.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val cell = w * 0.5f
-        drawRoundRect(
-            color = Color(tile.baseColor),
-            cornerRadius = CornerRadius(10f, 10f)
-        )
-        if (tile.pattern != "grid") {
-            drawRect(color = Color(tile.altColor), topLeft = Offset(0f, 0f), size = Size(cell, cell))
-            drawRect(color = Color(tile.altColor), topLeft = Offset(cell, cell), size = Size(cell, cell))
-        }
-        drawLine(Color(tile.lineColor).copy(alpha = 0.85f), Offset(cell, 2f), Offset(cell, h - 2f), strokeWidth = 2.5f)
-        drawLine(Color(tile.lineColor).copy(alpha = 0.85f), Offset(2f, cell), Offset(w - 2f, cell), strokeWidth = 2.5f)
-        drawRoundRect(
-            color = Color(tile.borderColor),
-            cornerRadius = CornerRadius(10f, 10f),
-            style = Stroke(width = 3.5f)
-        )
-    }
+    Image(
+        painter = painterResource(id = BubbleArenaTexture.drawableResFor(tile.pattern)),
+        contentDescription = tile.name,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.8.dp, Color(tile.borderColor), RoundedCornerShape(8.dp))
+    )
 }
 
 @Composable

@@ -4,6 +4,8 @@ import com.example.engine.BladePhysics
 import com.example.engine.LocalSimulation
 import com.example.engine.SimCombatAndAi
 import com.example.model.*
+import com.example.ui.theme.AppStringsCatalog
+import com.example.ui.theme.SUPPORTED_LANGUAGE_OPTIONS
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.hypot
@@ -515,5 +517,341 @@ class BladeFightGameTest {
         val brokenStatus = ProgressionSystem.getDailyStreakStatus(r3.profile, day0 + 5L)
         assertTrue(brokenStatus.streakBroken)
         assertEquals(1, brokenStatus.currentDay)
+    }
+
+    @Test
+    fun infiniteArenaAllowsUnclampedMovementHashGridPickupAndCenteredMinimap() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Explorer",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            deathMessage = "GG",
+            skillLevel = 1
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        val farX = 15_000f
+        val farY = -12_000f
+        local.x = farX
+        local.y = farY
+        local.vx = 0f
+        local.vy = 0f
+        local.spawnProtectTimer = 0f
+        val beforeCoins = local.coins
+
+        sim.spawnPooledPickup(
+            kind = PooledPickup.KIND_COIN,
+            startX = farX + 8f,
+            startY = farY,
+            targetX = farX + 8f,
+            targetY = farY,
+            value = 1
+        )
+        sim.step(0.016f)
+
+        assertTrue("Player must not be clamped to circular ARENA_RADIUS", local.x > GameConstants.ARENA_RADIUS)
+        assertTrue("Player Y must remain in negative far quadrant", local.y < -GameConstants.ARENA_RADIUS)
+        assertTrue("Modular hash grid must collect pickup at far coordinates", local.coins > beforeCoins)
+
+        val hud = sim.getHudSnapshot()
+        assertEquals(0f, hud.minimap.localX, 0.01f)
+        assertEquals(0f, hud.minimap.localY, 0.01f)
+        assertEquals(GameConstants.RADAR_RANGE, hud.arenaRadius, 0.01f)
+    }
+
+    @Test
+    fun appStringsCatalogDefaultsToEnglishAndSupportsGlobalLanguages() {
+        val english = AppStringsCatalog.forLanguage("English")
+        assertEquals("Settings", english.settings)
+        assertEquals("Play", english.play)
+        assertTrue(SUPPORTED_LANGUAGE_OPTIONS.size >= 25)
+        assertEquals("English", SUPPORTED_LANGUAGE_OPTIONS.first().code)
+
+        val hindi = AppStringsCatalog.forLanguage("Hindi")
+        val spanish = AppStringsCatalog.forLanguage("Spanish")
+        val japanese = AppStringsCatalog.forLanguage("Japanese")
+        val fallback = AppStringsCatalog.forLanguage("UnknownLang")
+
+        assertNotEquals(english.settings, hindi.settings)
+        assertNotEquals(english.settings, spanish.settings)
+        assertNotEquals(english.settings, japanese.settings)
+        assertEquals(english.settings, fallback.settings)
+    }
+
+    @Test
+    fun respawnAdUnitIdMatchesConfiguredUnit() {
+        assertEquals(
+            "ca-app-pub-4868529078599636/2661218003",
+            com.example.ads.AdMobManager.RESPAWN_AD_UNIT_ID
+        )
+    }
+
+    @Test
+    fun reviveLocalPlayerInPlaceRespawnsExactlyWherePlayerDied() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Phoenix",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            deathMessage = "GG",
+            skillLevel = 2
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        val deathX = 6420f
+        val deathY = -5180f
+        local.x = deathX
+        local.y = deathY
+        local.vx = 180f
+        local.vy = -140f
+        local.swordCount = 14
+        local.score = 420
+        sim.inputDirX = 0.8f
+        sim.inputDirY = -0.6f
+        sim.inputBoosting = true
+
+        SimCombatAndAi.eliminatePlayer(sim, local, killer = null)
+        assertFalse(local.alive)
+
+        // Simulate drifting/offset before revive fires
+        local.x = 0f
+        local.y = 0f
+
+        sim.reviveLocalPlayerInPlace()
+        assertTrue(local.alive)
+        assertEquals(deathX, local.x, 0.01f)
+        assertEquals(deathY, local.y, 0.01f)
+        assertEquals(0f, local.vx, 0.01f)
+        assertEquals(0f, local.vy, 0.01f)
+        assertEquals(0f, sim.inputDirX, 0.01f)
+        assertEquals(0f, sim.inputDirY, 0.01f)
+        assertFalse(sim.inputBoosting)
+        assertEquals(LocalSimulation.GHOST_MODE_SECONDS, local.spawnProtectTimer, 0.01f)
+        assertEquals(420, local.score)
+        assertEquals(14, local.swordCount)
+    }
+
+    @Test
+    fun ghostModeLastsThreeSecondsOnStartRestartAndRespawnAndPreventsCombat() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Ghost",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            deathMessage = "GG",
+            skillLevel = 1
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        assertEquals(3.0f, local.spawnProtectTimer, 0.01f)
+
+        // While in Ghost Mode, an enemy touching a 0-sword player cannot eliminate them
+        val enemy = sim.players.first { !it.isLocal }
+        enemy.spawnProtectTimer = 0f
+        enemy.swordCount = 10
+        enemy.x = local.x
+        enemy.y = local.y
+        local.swordCount = 0
+        BladePhysics.syncPlayerGeometry(enemy)
+        BladePhysics.syncPlayerGeometry(local)
+        SimCombatAndAi.resolveSwordCombat(sim, 1f / 60f)
+        assertTrue("Ghost Mode must prevent elimination", local.alive)
+
+        // Stepping 2.5s leaves player protected; stepping past 3.0s ends Ghost Mode
+        repeat(50) { sim.step(0.05f) }
+        assertTrue(local.spawnProtectTimer > 0f)
+        repeat(15) { sim.step(0.05f) }
+        assertEquals(0f, local.spawnProtectTimer, 0.001f)
+
+        // Respawn re-applies full 3.0s Ghost Mode
+        sim.respawnLocalPlayer()
+        assertEquals(3.0f, local.spawnProtectTimer, 0.01f)
+    }
+
+    @Test
+    fun allEighteenTauntsExistAreFreeAndShowOnKill() {
+        val expected = listOf(
+            "Too slow!",
+            "Easy!",
+            "Too easy!",
+            "Thanks for the free blades!",
+            "See you in the next round!",
+            "That was a close one!",
+            "Better luck next spawn!",
+            "Did that hurt?",
+            "Practice makes perfect!",
+            "Slice, dice, and done!",
+            "Well played!",
+            "Great fight!",
+            "Goodbye!",
+            "Catch me if you can!",
+            "So close!",
+            "What a match!",
+            "Oops! You dropped something!",
+            "Respect!"
+        )
+        assertEquals(expected, GameCatalog.TAUNT_OPTIONS.map { it.text })
+        assertTrue(GameCatalog.TAUNT_OPTIONS.all { it.coinCost == 0 })
+
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Taunter",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            deathMessage = "Oops! You dropped something!",
+            skillLevel = 1
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        val bots = sim.players.filter { !it.isLocal }
+        val botKiller = bots[0]
+        val victim = bots[1]
+
+        SimCombatAndAi.eliminatePlayer(sim, victim, killer = local)
+        assertEquals("Oops! You dropped something!", sim.pendingEvents.killConfirm?.gratitude)
+        assertEquals("Oops! You dropped something!", local.tauntBubbleText)
+        assertTrue(local.tauntBubbleTimer > 0f)
+        assertFalse(
+            "Death spot must NOT keep a stationary fading taunt label",
+            sim.labels.any { it.active && it.text == "Oops! You dropped something!" }
+        )
+
+        botKiller.deathMessage = "Too slow!"
+        val victim2 = bots[2]
+        SimCombatAndAi.eliminatePlayer(sim, victim2, killer = botKiller)
+        assertEquals("Too slow!", botKiller.tauntBubbleText)
+        assertTrue(botKiller.tauntBubbleTimer > 0f)
+
+        // Stepping past bubble duration clears the killer's speech bubble cleanly
+        repeat(65) { sim.step(0.05f) }
+        assertEquals("", local.tauntBubbleText)
+        assertEquals(0f, local.tauntBubbleTimer, 0.001f)
+    }
+
+    @Test
+    fun collectedCoinsPersistAcrossEliminationAndFinishMatch() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Collector",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            skillLevel = 1
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        sim.awardCoins(local, 50)
+        assertEquals(50, local.totalCoinsCollected)
+
+        SimCombatAndAi.eliminatePlayer(sim, local, killer = null)
+        assertEquals(0, local.coins)
+        assertEquals(50, sim.savedDeathCoins)
+
+        sim.finishMatch()
+        val summary = sim.pendingEvents.matchSummary ?: error("MatchSummary missing")
+        assertEquals(50, summary.coinsEarned)
+    }
+
+    @Test
+    fun shopUpgradesAndShieldPowerUpBoostPlayerStats() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Upgraded",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            skillLevel = 1,
+            shopUpgrades = mapOf(
+                "boots" to 3,
+                "shield" to 2,
+                "tempo" to 2,
+                "magnet" to 4,
+                "blades" to 2,
+                "forge" to 3
+            )
+        )
+        val local = sim.findLocalPlayer() ?: error("Local player missing")
+        // Starting swords: 5 + 2 upgrade blades = 7
+        assertEquals(7, local.swordCount)
+        // Shield duration: 3.0 + 2 * 0.8 = 4.6s
+        assertEquals(4.6f, local.spawnProtectTimer, 0.01f)
+        assertEquals(4.6f, local.shieldMaxDuration, 0.01f)
+        assertTrue(sim.moveSpeedUpgradeMult > 1.2f)
+        assertTrue(sim.magnetStrengthUpgradeMult > 1.8f)
+        assertTrue(sim.orbitSpinUpgradeMult > 1.25f)
+        assertEquals(28f, sim.powerUpDurationSeconds, 0.01f)
+
+        // Let initial shield expire, then trigger Shield power-up
+        local.spawnProtectTimer = 0f
+        assertTrue(sim.activatePowerUp("shield"))
+        assertEquals(0, sim.chargesShield)
+        assertEquals(4.6f, local.spawnProtectTimer, 0.01f)
+        assertTrue(sim.pendingEvents.sounds.contains("shield"))
+    }
+
+    @Test
+    fun onlineFriendsRoomStartsEmptyForMovementAndPopulatesWhenPlayerJoins() {
+        val sim = LocalSimulation(
+            isDemo = false,
+            mapId = "default_arena",
+            maxBots = 0,
+            friendSlots = 0,
+            friendsOnly = true,
+            roomMaxPlayers = 4
+        )
+        sim.startNewMatch(
+            playerName = "Host",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            roomCode = "ROOM4P",
+            skillLevel = 1
+        )
+        // Empty arena: only local player, 0 random bots, 0 swords/coins
+        assertEquals(1, sim.players.size)
+        assertEquals(0, sim.pickups.count { it.active })
+
+        // Stepping time stays empty for free movement until another player enters
+        repeat(25) { sim.step(0.05f) }
+        assertEquals(1, sim.players.size)
+        assertEquals(0, sim.pickups.count { it.active })
+
+        // When a selected friend enters the arena, swords and coins populate
+        sim.upsertRemotePeer(
+            com.example.multiplayer.BtGamePacket.PlayerState(
+                x = 120f,
+                y = 80f,
+                vx = 0f,
+                vy = 0f,
+                aimAngle = 0f,
+                swordCount = 5,
+                score = 0,
+                kills = 0,
+                alive = true,
+                boosting = false,
+                dashing = false,
+                parrying = false,
+                skinId = "royal_gold",
+                name = "Friend2"
+            ),
+            coopAllies = true
+        )
+        assertEquals(2, sim.players.size)
+        assertTrue("Swords and coins should spawn once friend enters", sim.pickups.count { it.active } > 0)
+    }
+
+    @Test
+    fun rawAudioResourcesArePresentAndDistinct() {
+        val rawIds = listOf(
+            R.raw.bgm_arcade_groove,
+            R.raw.sfx_clash,
+            R.raw.sfx_kill,
+            R.raw.sfx_click,
+            R.raw.sfx_pickup,
+            R.raw.sfx_shield,
+            R.raw.sfx_victory_fanfare
+        )
+        assertTrue(rawIds.all { it != 0 })
+        assertEquals(7, rawIds.toSet().size)
     }
 }

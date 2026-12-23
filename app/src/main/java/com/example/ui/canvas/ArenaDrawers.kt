@@ -58,7 +58,7 @@ class ArenaDrawers(
     private val textOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.parseColor("#0B111E")
-        strokeWidth = 4f
+        strokeWidth = 5.5f
         strokeJoin = Paint.Join.ROUND
         textAlign = Paint.Align.CENTER
         typeface = countTypeface
@@ -86,6 +86,27 @@ class ArenaDrawers(
     private val colorProtect = Color.argb(150, 56, 189, 248)
     private val colorVoid = Color.parseColor("#0B111E")
     private val decorPath = Path()
+    private val marblePaints: Map<String, Paint> = mapOf(
+        "purple_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "purple_marble")
+        },
+        "crimson_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "crimson_marble")
+        },
+        "teal_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "teal_marble")
+        },
+        "blue_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "blue_marble")
+        },
+        "green_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "green_marble")
+        },
+        "slate_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BubbleArenaTexture.getMarbleShader(context, "slate_marble")
+        }
+    )
+    private val defaultMarblePaint: Paint = marblePaints.getValue("purple_marble")
 
     fun drawWorld(
         canvas: Canvas,
@@ -97,7 +118,7 @@ class ArenaDrawers(
         zoom: Float,
         localCustomFace: CustomFaceConfig,
         reducedParticles: Boolean,
-        tileId: String = "obsidian_grid",
+        tileId: String = "purple_marble",
         coinStyleId: String = "classic_gold",
         propId: String = "none_props"
     ) {
@@ -178,80 +199,39 @@ class ArenaDrawers(
         tileDef: ArenaTileDef,
         propDef: ArenaPropDef
     ) {
-        val arenaR = GameConstants.ARENA_RADIUS
-        val baseInt = tileDef.baseColor.toInt()
-        val altInt = tileDef.altColor.toInt()
-        val lineInt = tileDef.lineColor.toInt()
-        val borderInt = tileDef.borderColor.toInt()
+        val floorPaint = marblePaints[tileDef.pattern] ?: defaultMarblePaint
+        // Endless seamless tiled floor covering the full visible camera rectangle
+        canvas.drawRect(viewLeft - 64f, viewTop - 64f, viewRight + 64f, viewBottom + 64f, floorPaint)
 
-        fillPaint.color = baseInt
-        canvas.drawCircle(0f, 0f, arenaR, fillPaint)
-
-        // Clip lightweight tile pattern cleanly inside arena bounds
-        val step = 160f
-        val startX = (kotlin.math.floor(viewLeft.coerceAtLeast(-arenaR) / step) * step)
-        val endX = viewRight.coerceAtMost(arenaR)
-        val startY = (kotlin.math.floor(viewTop.coerceAtLeast(-arenaR) / step) * step)
-        val endY = viewBottom.coerceAtMost(arenaR)
-
-        if (tileDef.pattern != "grid") {
-            fillPaint.color = altInt
-            var ty = startY
-            val maxR2 = (arenaR - 20f) * (arenaR - 20f)
-            while (ty <= endY) {
-                val iy = kotlin.math.floor(ty / step).toInt()
-                var tx = startX
-                while (tx <= endX) {
-                    val ix = kotlin.math.floor(tx / step).toInt()
-                    val cx = tx + step * 0.5f
-                    val cy = ty + step * 0.5f
-                    if ((ix + iy) and 1 == 0 && cx * cx + cy * cy < maxR2) {
-                        canvas.drawRect(tx, ty, tx + step, ty + step, fillPaint)
-                    }
-                    tx += step
-                }
-                ty += step
-            }
+        // Subtle infinite spatial grid lines so movement & speed read cleanly everywhere
+        val gStep = 520f
+        val gStartX = kotlin.math.floor(viewLeft / gStep) * gStep
+        val gStartY = kotlin.math.floor(viewTop / gStep) * gStep
+        var gx = gStartX
+        while (gx <= viewRight + gStep) {
+            canvas.drawLine(gx, viewTop - 64f, gx, viewBottom + 64f, gridPaint)
+            gx += gStep
+        }
+        var gy = gStartY
+        while (gy <= viewBottom + gStep) {
+            canvas.drawLine(viewLeft - 64f, gy, viewRight + 64f, gy, gridPaint)
+            gy += gStep
         }
 
-        gridPaint.color = Color.argb(65, Color.red(lineInt), Color.green(lineInt), Color.blue(lineInt))
-        var gx = startX
-        while (gx <= endX) {
-            canvas.drawLine(gx, startY, gx, endY, gridPaint)
-            gx += step
-        }
-        var gy = startY
-        while (gy <= endY) {
-            canvas.drawLine(startX, gy, endX, gy, gridPaint)
-            gy += step
-        }
-
-        // Frustum-culled decorative props scattered on a clean lattice
+        // Frustum-culled decorative props scattered seamlessly across the infinite world
         if (propDef.kind != "none") {
-            val pStep = 520f
-            val pStartX = kotlin.math.floor(viewLeft.coerceAtLeast(-arenaR) / pStep) * pStep
-            val pStartY = kotlin.math.floor(viewTop.coerceAtLeast(-arenaR) / pStep) * pStep
             val pColor = propDef.primaryColor.toInt()
             val aColor = propDef.accentColor.toInt()
-            val propMaxR2 = (arenaR - 180f) * (arenaR - 180f)
-            var py = pStartY
-            while (py <= viewBottom.coerceAtMost(arenaR)) {
-                var px = pStartX
-                while (px <= viewRight.coerceAtMost(arenaR)) {
-                    val ox = px + 260f
-                    val oy = py + 260f
-                    if (ox * ox + oy * oy < propMaxR2) {
-                        drawArenaProp(canvas, ox, oy, propDef.kind, pColor, aColor, 20f)
-                    }
-                    px += pStep
+            var py = gStartY
+            while (py <= viewBottom + gStep) {
+                var px = gStartX
+                while (px <= viewRight + gStep) {
+                    drawArenaProp(canvas, px + 260f, py + 260f, propDef.kind, pColor, aColor, 20f)
+                    px += gStep
                 }
-                py += pStep
+                py += gStep
             }
         }
-
-        strokePaint.color = borderInt
-        strokePaint.strokeWidth = 14f
-        canvas.drawCircle(0f, 0f, arenaR, strokePaint)
     }
 
     private fun drawArenaProp(
@@ -332,8 +312,8 @@ class ArenaDrawers(
         coinDef: CoinStyleDef
     ) {
         val pickups = sim.pickups
-        val swordLen = 36f
-        val margin = 44f
+        val swordLen = 44f
+        val margin = 52f
         val cPrimary = coinDef.primaryColor.toInt()
         val cRim = coinDef.rimColor.toInt()
         val cHi = coinDef.highlightColor.toInt()
@@ -483,7 +463,15 @@ class ArenaDrawers(
         localCustomFace: CustomFaceConfig,
         alphaFrac: Float
     ) {
-        val alphaInt = (alphaFrac * 255f).toInt().coerceIn(0, 255)
+        val isGhost = p.alive && p.spawnProtectTimer > 0f
+        val ghostPulse = if (isGhost) {
+            val freq = if (p.spawnProtectTimer < 1.0f) 28.0 else 14.0
+            (sin(p.spawnProtectTimer.toDouble() * freq) * 0.5 + 0.5).toFloat()
+        } else {
+            1f
+        }
+        val effectiveAlpha = if (isGhost) alphaFrac * (0.28f + ghostPulse * 0.44f) else alphaFrac
+        val alphaInt = (effectiveAlpha * 255f).toInt().coerceIn(0, 255)
         val scaleAnim = if (p.alive) 1f else (0.35f + 0.65f * alphaFrac)
         val bodyR = p.bodyRadius * scaleAnim
         val ringR = p.ringRadius * scaleAnim
@@ -492,6 +480,7 @@ class ArenaDrawers(
         val visCount = p.visualSwordCount
         if (visCount > 0) {
             strokePaint.color = when {
+                isGhost -> Color.argb((alphaInt * 0.62f).toInt(), 94, 234, 212)
                 p.clashFlashTimer > 0f -> Color.argb((alphaInt * 0.65f).toInt(), 255, 247, 178)
                 p.isLocal -> Color.argb((alphaInt * 0.30f).toInt(), 255, 212, 38)
                 p.isFriend || p.isRemotePeer -> Color.argb((alphaInt * 0.28f).toInt(), 74, 222, 128)
@@ -524,11 +513,55 @@ class ArenaDrawers(
             }
         }
 
-        // 3. Soft spawn protection ring
-        if (p.alive && p.spawnProtectTimer > 0f) {
-            strokePaint.color = colorProtect
-            strokePaint.strokeWidth = 3.5f
-            canvas.drawCircle(p.x, p.y, bodyR + 8f, strokePaint)
+        // 3. Animated Protective Energy Shield (distinct visuals for Local Player vs Shielded Enemy)
+        if (isGhost) {
+            val shieldMax = p.shieldMaxDuration.coerceAtLeast(0.5f)
+            val shieldFrac = (p.spawnProtectTimer / shieldMax).coerceIn(0f, 1f)
+            val domeR = bodyR + 14f
+            val shieldAlpha = (145f + ghostPulse * 105f).toInt().coerceIn(0, 255)
+            val spinDeg = (p.orbitPhase * 57.29578f) * if (p.isLocal) 1.45f else -1.35f
+
+            if (p.isLocal) {
+                // Local Player Shield: bright cyan-teal energy dome + golden countdown arc + 3 orbiting nodes
+                fillPaint.color = Color.argb((38f + ghostPulse * 34f).toInt(), 45, 212, 191)
+                canvas.drawCircle(p.x, p.y, domeR, fillPaint)
+
+                strokePaint.color = Color.argb((shieldAlpha * 0.55f).toInt(), 94, 234, 212)
+                strokePaint.strokeWidth = 3.2f
+                canvas.drawCircle(p.x, p.y, domeR, strokePaint)
+
+                dstRect.set(p.x - domeR, p.y - domeR, p.x + domeR, p.y + domeR)
+                strokePaint.color = Color.argb(shieldAlpha, 255, 212, 38)
+                strokePaint.strokeWidth = 5.0f
+                canvas.drawArc(dstRect, -90f, shieldFrac * 360f, false, strokePaint)
+
+                for (n in 0 until 3) {
+                    val a = ((spinDeg + n * 120f) * PI.toFloat()) / 180f
+                    val nx = p.x + cos(a) * domeR
+                    val ny = p.y + sin(a) * domeR
+                    fillPaint.color = Color.argb(shieldAlpha, 94, 234, 212)
+                    canvas.drawCircle(nx, ny, 5.2f, fillPaint)
+                    fillPaint.color = Color.argb(shieldAlpha, 255, 255, 255)
+                    canvas.drawCircle(nx, ny, 2.3f, fillPaint)
+                }
+            } else {
+                // Enemy Shield: distinct warning coral/amber segmented barrier dome so invulnerability is obvious
+                fillPaint.color = Color.argb((42f + ghostPulse * 36f).toInt(), 251, 146, 60)
+                canvas.drawCircle(p.x, p.y, domeR, fillPaint)
+
+                dstRect.set(p.x - domeR, p.y - domeR, p.x + domeR, p.y + domeR)
+                strokePaint.color = Color.argb((shieldAlpha * 0.85f).toInt(), 251, 113, 133)
+                strokePaint.strokeWidth = 4.6f
+                for (seg in 0 until 3) {
+                    canvas.drawArc(dstRect, spinDeg + seg * 120f, 72f, false, strokePaint)
+                }
+
+                val innerR = domeR - 5f
+                dstRect.set(p.x - innerR, p.y - innerR, p.x + innerR, p.y + innerR)
+                strokePaint.color = Color.argb(shieldAlpha, 251, 191, 36)
+                strokePaint.strokeWidth = 3.2f
+                canvas.drawArc(dstRect, -90f, shieldFrac * 360f, false, strokePaint)
+            }
         }
 
         // 4. Center avatar circle + ink collar
@@ -545,6 +578,7 @@ class ArenaDrawers(
         dstRect.set(p.x - drawR, p.y - drawR, p.x + drawR, p.y + drawR)
         spritePaint.alpha = alphaInt
         canvas.drawBitmap(faceBmp, srcRect, dstRect, spritePaint)
+        spritePaint.alpha = 255
 
         // Ultra-soft alpha flash on sword clash / hit (no camera shake!)
         if (p.hitFlashTimer > 0f && p.alive) {
@@ -555,11 +589,12 @@ class ArenaDrawers(
 
         // Subtle role border on center avatar
         strokePaint.color = when {
+            isGhost -> Color.rgb(94, 234, 212)
             p.isLocal -> colorLocalRing
             p.isFriend || p.isRemotePeer -> colorFriendRing
             else -> colorEnemyRing
         }
-        strokePaint.alpha = if (p.isLocal) alphaInt else (alphaInt * 0.7f).toInt()
+        strokePaint.alpha = if (p.isLocal || isGhost) alphaInt else (alphaInt * 0.7f).toInt()
         strokePaint.strokeWidth = if (p.isLocal) 3.0f else 2.0f
         canvas.drawCircle(p.x, p.y, bodyR + 1.5f, strokePaint)
         strokePaint.alpha = 255
@@ -590,21 +625,76 @@ class ArenaDrawers(
             canvas.drawPath(decorPath, strokePaint)
         }
 
-        // 5. Name pill above avatar + subtle Crown icon for the leader
+        // 5. Name pill above avatar + subtle Crown icon for the leader + Shield status badge + moving speech-bubble taunt
         val nameColor = when {
             p.isLocal -> colorGold
             p.isFriend || p.isRemotePeer -> colorFriendRing
             else -> colorNameWhite
         }
-        val nameY = p.y - bodyR - 11f
-        drawPillLabel(canvas, p.name, p.x, nameY, 15f, nameColor)
+        val nameY = p.y - bodyR - 15f
+        drawPillLabel(canvas, p.name, p.x, nameY, 22f, nameColor)
         if (p.isKing) {
-            drawKingCrown(canvas, p.x, nameY - 21f)
+            drawKingCrown(canvas, p.x, nameY - 28f)
+        }
+        if (p.tauntBubbleTimer > 0f && p.tauntBubbleText.isNotBlank()) {
+            val bubbleY = nameY - (if (p.isKing) 58f else 36f)
+            val bubbleAccent = when {
+                p.isLocal -> colorGold
+                p.isFriend || p.isRemotePeer -> colorFriendRing
+                else -> Color.rgb(251, 146, 60)
+            }
+            drawTauntSpeechBubble(canvas, p.tauntBubbleText, p.x, bubbleY, bubbleAccent)
         }
 
-        // 6. Exact numerical sword count badge below avatar (pre-cached String -> zero GC)
+        // 6. Exact numerical sword count badge below avatar + shield badge when protected
         val countColor = if (p.swordCount == 0) Color.parseColor("#FB7185") else colorGold
         drawPillLabel(canvas, p.cachedCountText, p.x, p.y + bodyR + 20f, 14f, countColor)
+        if (isGhost) {
+            val shieldTagColor = if (p.isLocal) Color.rgb(94, 234, 212) else Color.rgb(251, 191, 36)
+            val shieldLabel = if (p.isLocal) {
+                val secs = (p.spawnProtectTimer * 10f).toInt().coerceAtLeast(1)
+                "SHIELD ${secs / 10}.${secs % 10}s"
+            } else {
+                "SHIELDED"
+            }
+            drawPillLabel(canvas, shieldLabel, p.x, p.y + bodyR + 40f, 11.5f, shieldTagColor)
+        }
+    }
+
+    private fun drawTauntSpeechBubble(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        borderColor: Int
+    ) {
+        textPaint.typeface = bodyTypeface
+        textPaint.textSize = 18.5f
+        textPaint.getTextBounds(text, 0, text.length, textBounds)
+        val halfW = textBounds.width() * 0.5f + 15f
+        val left = x - halfW
+        val right = x + halfW
+        val top = y + textBounds.top - 9f
+        val bottom = y + textBounds.bottom + 8f
+
+        fillPaint.color = Color.argb(236, 15, 23, 42)
+        canvas.drawRoundRect(left, top, right, bottom, 14f, 14f, fillPaint)
+
+        // Small speech pointer pointing down to speaker's head/nameplate
+        decorPath.reset()
+        decorPath.moveTo(x - 7f, bottom - 1f)
+        decorPath.lineTo(x, bottom + 9f)
+        decorPath.lineTo(x + 7f, bottom - 1f)
+        decorPath.close()
+        canvas.drawPath(decorPath, fillPaint)
+
+        strokePaint.color = borderColor
+        strokePaint.strokeWidth = 2.4f
+        canvas.drawRoundRect(left, top, right, bottom, 14f, 14f, strokePaint)
+
+        textPaint.color = colorNameWhite
+        textPaint.alpha = 255
+        canvas.drawText(text, x, y, textPaint)
     }
 
     private fun drawKingCrown(canvas: Canvas, cx: Float, bottomY: Float) {
@@ -663,10 +753,11 @@ class ArenaDrawers(
         for (i in 0 until LocalSimulation.MAX_LABELS) {
             val lbl = labels[i]
             if (!lbl.active) continue
-            if (isOutside(lbl.x, lbl.y, 48f, viewLeft, viewTop, viewRight, viewBottom)) continue
+            if (isOutside(lbl.x, lbl.y, 220f, viewLeft, viewTop, viewRight, viewBottom)) continue
             val frac = (lbl.life / lbl.maxLife).coerceIn(0f, 1f)
-            val alpha = (frac * 255f).toInt()
-            val sz = 16f * lbl.scale
+            val fadeFrac = (frac / 0.45f).coerceIn(0f, 1f)
+            val alpha = (fadeFrac * 255f).toInt()
+            val sz = 26f * lbl.scale
             textOutlinePaint.textSize = sz
             textOutlinePaint.alpha = alpha
             textPaint.typeface = countTypeface
@@ -689,10 +780,10 @@ class ArenaDrawers(
         textPaint.typeface = bodyTypeface
         textPaint.textSize = sizePx
         textPaint.getTextBounds(text, 0, text.length, textBounds)
-        val halfW = textBounds.width() * 0.5f + 8f
-        val top = y + textBounds.top - 4f
-        val bottom = y + textBounds.bottom + 4f
-        canvas.drawRoundRect(x - halfW, top, x + halfW, bottom, 8f, 8f, badgeBgPaint)
+        val halfW = textBounds.width() * 0.5f + 11f
+        val top = y + textBounds.top - 6f
+        val bottom = y + textBounds.bottom + 6f
+        canvas.drawRoundRect(x - halfW, top, x + halfW, bottom, 10f, 10f, badgeBgPaint)
         textPaint.color = color
         textPaint.alpha = 255
         canvas.drawText(text, x, y, textPaint)
