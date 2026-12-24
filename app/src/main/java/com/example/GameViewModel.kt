@@ -13,7 +13,6 @@ import com.example.audio.SoundEngine
 import com.example.data.local.CoinTransactionEntity
 import com.example.data.local.GameRepository
 import com.example.data.local.LeaderboardEntryEntity
-import com.example.data.local.OpenRoomInfo
 import com.example.engine.LocalSimulation
 import com.example.engine.SimEvents
 import com.example.engine.SpriteAtlasManager
@@ -63,9 +62,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeModal = MutableStateFlow<ActiveModal?>(null)
     val activeModal: StateFlow<ActiveModal?> = _activeModal.asStateFlow()
 
-    private val _roomModalTab = MutableStateFlow("create")
-    val roomModalTab: StateFlow<String> = _roomModalTab.asStateFlow()
-
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
 
@@ -99,12 +95,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _loadingState = MutableStateFlow(LoadingCountdownState())
     val loadingState: StateFlow<LoadingCountdownState> = _loadingState.asStateFlow()
 
-    private val _openRooms = MutableStateFlow<List<OpenRoomInfo>>(emptyList())
-    val openRooms: StateFlow<List<OpenRoomInfo>> = _openRooms.asStateFlow()
-
-    private val _roomsLoading = MutableStateFlow(false)
-    val roomsLoading: StateFlow<Boolean> = _roomsLoading.asStateFlow()
-
     val leaderboard: StateFlow<List<LeaderboardEntryEntity>> = repository.leaderboardFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -120,15 +110,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var launchJob: Job? = null
     private var coinReviveCount: Int = 0
     private var respawnJob: Job? = null
+    private var postDeathDelayJob: Job? = null
     private var lastBtSendMs: Long = 0L
+    private var dailyClaimInFlight: Boolean = false
+    private var reviveInFlight: Boolean = false
+    private var purchaseInFlight: Boolean = false
+    private var matchRewardRecorded: Boolean = false
+    private var bonusCoinsClaimed: Boolean = false
+    private var lastMatchMapId: String? = null
+    private var lastMatchFriendBots: Int = 0
+    private var lastMatchRoomCode: String? = null
+    private var lastMatchFriendsOnly: Boolean = false
+    private var gamesSinceInterstitial: Int = 0
+    private var nextInterstitialThreshold: Int = Random.nextInt(3, 5)
 
     init {
         soundEngine.start()
         bluetoothManager.refreshStatus()
-        adMobManager.initialize()
+        viewModelScope.launch {
+            delay(500L)
+            adMobManager.initialize()
+        }
         viewModelScope.launch {
             val loaded = repository.loadProfile()
             _profile.value = loaded
+            atlas.warmUpAsync(loaded.customFace, loaded.selectedSkin)
             soundEngine.applySettings(loaded.settings)
             haptics.enabled = loaded.settings.sfxEnabled
             seedDemoArena(loaded)
@@ -136,9 +142,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             bluetoothManager.incomingPackets.collect { pkt ->
                 when (pkt) {
+                    is BtGamePacket.Hello -> {
+                        showBanner("Bluetooth connected: ${pkt.playerName}")
+                    }
                     is BtGamePacket.StartMatch -> {
-                        if (_screen.value != ScreenMode.PLAYING) {
-                            showBanner("${pkt.hostName} launched Bluetooth Arena!")
+                        val canAcceptStart = _screen.value != ScreenMode.PLAYING ||
+                            battleSimulation.matchEnded ||
+                            _deathSummary.value != null ||
+                            _lastChance.value != null
+                        if (canAcceptStart) {
+                            bluetoothManager.setCoopAllies(pkt.coopAllies)
+                            bluetoothManager.setFriendsOnly(pkt.friendsOnly)
+                            val modeTxt = if (pkt.coopAllies) "Co-op Allies" else "PvP Duel"
+                            val botTxt = if (pkt.friendsOnly) "No Bots" else "With Bots"
+                            showBanner("${pkt.hostName} launched $modeTxt ($botTxt)!")
                             startSoloMatch(
                                 mapOverride = pkt.mapId,
                                 friendBots = 0,
@@ -156,8 +173,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var wasConnected = false
             bluetoothManager.state.collect { st ->
-                if (st.connectionState != BtConnectionState.CONNECTED && _screen.value == ScreenMode.PLAYING) {
+                val isConnected = st.connectionState == BtConnectionState.CONNECTED
+                if (isConnected && !wasConnected) {
+                    bluetoothManager.sendHello(_profile.value.username)
+                }
+                wasConnected = isConnected
+                if (!isConnected && _screen.value == ScreenMode.PLAYING) {
                     battleSimulation.removeRemotePeer()
                 }
             }
@@ -193,11 +216,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         soundEngine.play("click")
     }
 
-    fun openModal(modal: ActiveModal?, roomTab: String = "create") {
+    fun resetContinuousAdStreak() {
+        val cur = _profile.value
+        if (cur.rewardedWatchCount != 0) {
+            _profile.value = cur.copy(rewardedWatchCount = 0)
+        }
+    }
+
+    fun openModal(modal: ActiveModal?, roomTab: String = "bluetooth") {
         soundEngine.play("click")
-        if (modal == ActiveModal.ROOM) {
-            _roomModalTab.value = roomTab
-            refreshOpenRooms()
+        if (_activeModal.value != modal) {
+            resetContinuousAdStreak()
         }
         _activeModal.value = modal
     }
@@ -285,10 +314,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun claimBonusCoins(amount: Int = 250, label: String = "+250 Free Coins") {
+        if (bonusCoinsClaimed) {
+            showBanner("Bonus coins already claimed!")
+            return
+        }
+        bonusCoinsClaimed = true
+        val safeAmt = amount.coerceIn(1, 250)
         viewModelScope.launch {
             val next = repository.recordCoinReward(
                 current = _profile.value,
-                coinsDelta = amount,
+                coinsDelta = safeAmt,
                 xpDelta = 15,
                 itemKey = "bonus_coins",
                 description = label,
@@ -296,11 +331,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
             _profile.value = next
             soundEngine.play("coin")
-            showBanner("+$amount Coins & +15 XP!")
+            showBanner("+$safeAmt Coins & +15 XP!")
         }
     }
 
     fun claimDailyReward() {
+        if (dailyClaimInFlight) return
         val cur = _profile.value
         val result = ProgressionSystem.claimDailyReward(cur)
         if (result == null) {
@@ -308,38 +344,45 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Today's streak reward already claimed! Come back tomorrow.")
             return
         }
+        dailyClaimInFlight = true
         val inTutorial = !cur.tutorialCompleted && cur.tutorialStep == PlayerProfile.TUTORIAL_COLLECT_DAY1
+        val baseWithStep = if (inTutorial) {
+            result.profile.copy(tutorialStep = PlayerProfile.TUTORIAL_PLAY_READY)
+        } else {
+            result.profile
+        }
+        // Optimistically lock today's claim synchronously so rapid double-taps cannot re-claim
+        _profile.value = baseWithStep
         viewModelScope.launch {
-            val baseWithStep = if (inTutorial) {
-                result.profile.copy(tutorialStep = PlayerProfile.TUTORIAL_PLAY_READY)
-            } else {
-                result.profile
-            }
-            val preCoinProfile = baseWithStep.copy(
-                coins = (baseWithStep.coins - result.coinsAwarded).coerceAtLeast(0)
-            )
-            val saved = repository.recordCoinReward(
-                current = preCoinProfile,
-                coinsDelta = result.coinsAwarded,
-                xpDelta = 25,
-                itemKey = "daily_streak_day_${result.reward.day}",
-                description = result.summaryText,
-                type = "daily_streak"
-            )
-            _profile.value = saved
-            demoSimulation.updateDemoLoadout(
-                saved.selectedCharacter,
-                saved.selectedSkin,
-                resolveColorTheme(saved),
-                saved.username
-            )
-            val sfx = if (result.reward.kind == DailyRewardKind.COINS && result.reward.day < 7) "coin" else "levelUp"
-            soundEngine.play(sfx)
-            haptics.tap()
-            showBanner(result.summaryText)
-            if (inTutorial && _activeModal.value == ActiveModal.DAILY_REWARDS) {
-                delay(550)
-                if (_activeModal.value == ActiveModal.DAILY_REWARDS) _activeModal.value = null
+            try {
+                val preCoinProfile = baseWithStep.copy(
+                    coins = (baseWithStep.coins - result.coinsAwarded).coerceAtLeast(0)
+                )
+                val saved = repository.recordCoinReward(
+                    current = preCoinProfile,
+                    coinsDelta = result.coinsAwarded,
+                    xpDelta = 25,
+                    itemKey = "daily_streak_day_${result.reward.day}",
+                    description = result.summaryText,
+                    type = "daily_streak"
+                )
+                _profile.value = saved
+                demoSimulation.updateDemoLoadout(
+                    saved.selectedCharacter,
+                    saved.selectedSkin,
+                    resolveColorTheme(saved),
+                    saved.username
+                )
+                val sfx = if (result.reward.kind == DailyRewardKind.COINS && result.reward.day < 7) "coin" else "levelUp"
+                soundEngine.play(sfx)
+                haptics.tap()
+                showBanner(result.summaryText)
+                if (inTutorial && _activeModal.value == ActiveModal.DAILY_REWARDS) {
+                    delay(550)
+                    if (_activeModal.value == ActiveModal.DAILY_REWARDS) _activeModal.value = null
+                }
+            } finally {
+                dailyClaimInFlight = false
             }
         }
     }
@@ -347,26 +390,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun watchRewardedForCoins(activity: Activity?, onEarned: (() -> Unit)? = null) {
         soundEngine.play("click")
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
         adMobManager.showRewardedCoinsAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
             onAfterDismiss = { soundEngine.resume() },
+            onDismissedWithoutReward = {
+                resetContinuousAdStreak()
+                showBanner("Ad closed early — next reward reset to +250 Coins")
+            },
             onUserEarnedCoins = { _ ->
                 val cur = _profile.value
-                val nextCount = cur.rewardedWatchCount + 1
+                val nextCount = (cur.rewardedWatchCount + 1).coerceAtMost(3)
                 val rewardCoins = ProgressionSystem.nextRewardedCoinAmount(cur.rewardedWatchCount)
+                _profile.value = cur.copy(rewardedWatchCount = nextCount)
                 viewModelScope.launch {
                     val saved = repository.recordCoinReward(
-                        current = cur.copy(rewardedWatchCount = nextCount),
+                        current = _profile.value,
                         coinsDelta = rewardCoins,
                         xpDelta = 0,
                         itemKey = "rewarded_coins_$nextCount",
-                        description = "Rewarded Ad #${nextCount} (+$rewardCoins Coins)",
+                        description = "Rewarded Ad #$nextCount (+$rewardCoins Coins)",
                         type = "reward"
                     )
-                    _profile.value = saved
+                    _profile.value = saved.copy(rewardedWatchCount = nextCount)
                     soundEngine.play("coin")
-                    showBanner("+$rewardCoins Coins! Next Ad: +${ProgressionSystem.nextRewardedCoinAmount(nextCount)}")
+                    showBanner("+$rewardCoins Coins! Watch again for +${ProgressionSystem.nextRewardedCoinAmount(nextCount)}")
                     onEarned?.invoke()
                 }
             },
@@ -383,7 +435,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         uid: String,
         displayName: String?,
         email: String?,
-        silent: Boolean = false
+        silent: Boolean = false,
+        provider: String = "google"
     ) {
         val cur = _profile.value
         val resolvedName = when {
@@ -407,7 +460,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val alreadySyncedSame = cur.isLoggedIn &&
             cur.uid == uid &&
             cur.email == cleanEmail &&
-            cur.authProvider == "google" &&
+            cur.authProvider == provider &&
             !grantBonus
         if (alreadySyncedSame) return
 
@@ -416,22 +469,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             username = resolvedName,
             customName = cur.customName || !displayName.isNullOrBlank(),
             email = cleanEmail,
-            authProvider = "google",
+            authProvider = provider,
             isLoggedIn = true,
             loginBonusClaimed = true,
             tutorialStep = nextStep
         )
+        _profile.value = baseNext
         demoSimulation.setLocalName(resolvedName)
         battleSimulation.setLocalName(resolvedName)
 
         if (grantBonus) {
             viewModelScope.launch {
+                val bonusDesc = "Account Sign-In Bonus (+${PlayerProfile.LOGIN_BONUS_COINS} Coins)"
                 val saved = repository.recordCoinReward(
                     current = baseNext,
                     coinsDelta = PlayerProfile.LOGIN_BONUS_COINS,
                     xpDelta = 20,
                     itemKey = "login_bonus",
-                    description = "Google Sign-In Bonus (+${PlayerProfile.LOGIN_BONUS_COINS} Coins)",
+                    description = bonusDesc,
                     type = "login_bonus"
                 )
                 _profile.value = saved
@@ -444,7 +499,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 if (!silent) {
                     soundEngine.play("coin")
                     haptics.tap()
-                    showBanner("Signed in with Google! +${PlayerProfile.LOGIN_BONUS_COINS} Bonus Coins!")
+                    val signMsg = "Signed in! +${PlayerProfile.LOGIN_BONUS_COINS} Bonus Coins!"
+                    showBanner(signMsg)
                     if (inTutorial && _activeModal.value == ActiveModal.ACCOUNT) {
                         delay(450)
                         if (_activeModal.value == ActiveModal.ACCOUNT) _activeModal.value = null
@@ -518,25 +574,36 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unlockMapWithCoins(map: ArenaMapDef) {
+        if (purchaseInFlight) return
         val cur = _profile.value
         if (cur.coins < map.unlockCoins || map.id in cur.unlockedMaps) return
+        purchaseInFlight = true
         val xp = ProgressionSystem.computePurchaseProgressionXp(map.unlockCoins)
         viewModelScope.launch {
-            val updated = cur.copy(
-                unlockedMaps = cur.unlockedMaps + map.id,
-                selectedMap = map.id
-            )
-            val saved = repository.recordCoinReward(
-                updated, -map.unlockCoins, xp, "map_${map.id}", "Unlocked ${map.name}", "purchase"
-            )
-            _profile.value = saved
-            soundEngine.play("coin")
-            showBanner("${map.name} Unlocked! +$xp XP")
+            try {
+                val updated = cur.copy(
+                    unlockedMaps = cur.unlockedMaps + map.id,
+                    selectedMap = map.id
+                )
+                val saved = repository.recordCoinReward(
+                    updated, -map.unlockCoins, xp, "map_${map.id}", "Unlocked ${map.name}", "purchase"
+                )
+                _profile.value = saved
+                soundEngine.play("coin")
+                showBanner("${map.name} Unlocked! +$xp XP")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
     fun watchRewardedForArena(activity: Activity?, map: ArenaMapDef) {
         soundEngine.play("click")
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
+        resetContinuousAdStreak()
         adMobManager.showRewardedArenaAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
@@ -588,22 +655,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             selectArenaTile(tile.id)
             return
         }
+        if (purchaseInFlight) return
         if (cur.coins < tile.unlockCoins) {
             showBanner("Need ${tile.unlockCoins} coins!")
             return
         }
+        purchaseInFlight = true
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                cur.copy(unlockedTiles = cur.unlockedTiles + tile.id, selectedTileId = tile.id),
-                -tile.unlockCoins,
-                0,
-                "tile_${tile.id}",
-                "Unlocked ${tile.name}",
-                "purchase"
-            )
-            _profile.value = saved
-            soundEngine.play("coin")
-            showBanner("${tile.name} Unlocked & Equipped!")
+            try {
+                val saved = repository.recordCoinReward(
+                    cur.copy(unlockedTiles = cur.unlockedTiles + tile.id, selectedTileId = tile.id),
+                    -tile.unlockCoins,
+                    0,
+                    "tile_${tile.id}",
+                    "Unlocked ${tile.name}",
+                    "purchase"
+                )
+                _profile.value = saved
+                soundEngine.play("coin")
+                showBanner("${tile.name} Unlocked & Equipped!")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -618,22 +691,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             selectCoinStyle(style.id)
             return
         }
+        if (purchaseInFlight) return
         if (cur.coins < style.unlockCoins) {
             showBanner("Need ${style.unlockCoins} coins!")
             return
         }
+        purchaseInFlight = true
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                cur.copy(unlockedCoinStyles = cur.unlockedCoinStyles + style.id, selectedCoinStyleId = style.id),
-                -style.unlockCoins,
-                0,
-                "coin_style_${style.id}",
-                "Unlocked ${style.name}",
-                "purchase"
-            )
-            _profile.value = saved
-            soundEngine.play("coin")
-            showBanner("${style.name} Unlocked & Equipped!")
+            try {
+                val saved = repository.recordCoinReward(
+                    cur.copy(unlockedCoinStyles = cur.unlockedCoinStyles + style.id, selectedCoinStyleId = style.id),
+                    -style.unlockCoins,
+                    0,
+                    "coin_style_${style.id}",
+                    "Unlocked ${style.name}",
+                    "purchase"
+                )
+                _profile.value = saved
+                soundEngine.play("coin")
+                showBanner("${style.name} Unlocked & Equipped!")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -648,26 +727,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             selectArenaProp(prop.id)
             return
         }
+        if (purchaseInFlight) return
         if (cur.coins < prop.unlockCoins) {
             showBanner("Need ${prop.unlockCoins} coins!")
             return
         }
+        purchaseInFlight = true
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                cur.copy(unlockedProps = cur.unlockedProps + prop.id, selectedPropId = prop.id),
-                -prop.unlockCoins,
-                0,
-                "prop_${prop.id}",
-                "Unlocked ${prop.name}",
-                "purchase"
-            )
-            _profile.value = saved
-            soundEngine.play("coin")
-            showBanner("${prop.name} Unlocked & Equipped!")
+            try {
+                val saved = repository.recordCoinReward(
+                    cur.copy(unlockedProps = cur.unlockedProps + prop.id, selectedPropId = prop.id),
+                    -prop.unlockCoins,
+                    0,
+                    "prop_${prop.id}",
+                    "Unlocked ${prop.name}",
+                    "purchase"
+                )
+                _profile.value = saved
+                soundEngine.play("coin")
+                showBanner("${prop.name} Unlocked & Equipped!")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
     fun unlockSkinWithCoins(skin: SwordSkinDef) {
+        if (purchaseInFlight) return
         val cur = _profile.value
         if (skin.id in cur.unlockedSkins) return
         val check = ProgressionSystem.checkSwordUnlockEligibility(cur, skin)
@@ -681,17 +767,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Need ${skin.unlockCoins} coins — play or Watch Ad!")
             return
         }
+        purchaseInFlight = true
         viewModelScope.launch {
-            val updated = cur.copy(
-                unlockedSkins = cur.unlockedSkins + skin.id,
-                selectedSkin = skin.id
-            )
-            val saved = repository.recordCoinReward(
-                updated, -skin.unlockCoins, 0, "skin_${skin.id}", "Unlocked ${skin.name}", "purchase"
-            )
-            _profile.value = saved
-            soundEngine.play("coin")
-            showBanner("${skin.name} Equipped! Upgrade to unlock next blade.")
+            try {
+                val updated = cur.copy(
+                    unlockedSkins = cur.unlockedSkins + skin.id,
+                    selectedSkin = skin.id
+                )
+                val saved = repository.recordCoinReward(
+                    updated, -skin.unlockCoins, 0, "skin_${skin.id}", "Unlocked ${skin.name}", "purchase"
+                )
+                _profile.value = saved
+                soundEngine.play("coin")
+                showBanner("${skin.name} Equipped! Upgrade to unlock next blade.")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -704,6 +795,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         soundEngine.play("click")
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
+        resetContinuousAdStreak()
         adMobManager.showRewardedSwordAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
@@ -748,6 +844,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val isOwned = skin.id in cur.unlockedSkins || skin.unlockCoins == 0
         if (!isOwned) return
         soundEngine.play("click")
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
+        resetContinuousAdStreak()
         adMobManager.showRewardedSwordAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
@@ -776,9 +877,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applySwordUpgrade(skin: SwordSkinDef, payWithCoins: Boolean) {
+        if (payWithCoins && purchaseInFlight) return
         val cur = _profile.value
         val currentSwordLv = cur.swordUpgrades[skin.id] ?: 0
         val cost = if (payWithCoins) ProgressionSystem.swordUpgradeCost(currentSwordLv) else 0
+        if (payWithCoins && cur.coins < cost) return
+        if (payWithCoins) purchaseInFlight = true
         val nextSwordUpgs = cur.swordUpgrades.toMutableMap().apply { put(skin.id, currentSwordLv + 1) }
         val prevAccountLv = cur.accountLevel
         val updatedBase = cur.copy(
@@ -786,53 +890,63 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             swordUpgrades = nextSwordUpgs
         )
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                current = updatedBase,
-                coinsDelta = -cost,
-                xpDelta = 0,
-                itemKey = "sword_upg_${skin.id}_${currentSwordLv + 1}",
-                description = if (payWithCoins) "Upgraded ${skin.name} Lv.${currentSwordLv + 1}" else "Ad Upgraded ${skin.name} Lv.${currentSwordLv + 1}",
-                type = if (payWithCoins) "upgrade" else "ad_upgrade",
-                strictSingleLevelUp = true
-            )
-            _profile.value = saved
-            demoSimulation.updateDemoLoadout(
-                saved.selectedCharacter,
-                saved.selectedSkin,
-                resolveColorTheme(saved),
-                saved.username
-            )
-            soundEngine.play("levelUp")
-            haptics.tap()
-            val newLv = saved.accountLevel
-            val newlyEquipped = if (saved.selectedSkin != cur.selectedSkin && saved.selectedSkin != skin.id) {
-                GameCatalog.SWORD_SKINS.find { it.id == saved.selectedSkin }
-            } else null
-            showBanner(
-                when {
-                    newlyEquipped != null -> "LV.$newLv! UNLOCKED & EQUIPPED ${newlyEquipped.name}!"
-                    newLv > prevAccountLv -> "LEVEL UP! LV.$newLv · ${skin.name} LV.${currentSwordLv + 2}"
-                    else -> "${skin.name} LV.${currentSwordLv + 2}"
-                }
-            )
+            try {
+                val saved = repository.recordCoinReward(
+                    current = updatedBase,
+                    coinsDelta = -cost,
+                    xpDelta = 0,
+                    itemKey = "sword_upg_${skin.id}_${currentSwordLv + 1}",
+                    description = if (payWithCoins) "Upgraded ${skin.name} Lv.${currentSwordLv + 1}" else "Ad Upgraded ${skin.name} Lv.${currentSwordLv + 1}",
+                    type = if (payWithCoins) "upgrade" else "ad_upgrade",
+                    strictSingleLevelUp = true
+                )
+                _profile.value = saved
+                demoSimulation.updateDemoLoadout(
+                    saved.selectedCharacter,
+                    saved.selectedSkin,
+                    resolveColorTheme(saved),
+                    saved.username
+                )
+                soundEngine.play("levelUp")
+                haptics.tap()
+                val newLv = saved.accountLevel
+                val newlyEquipped = if (saved.selectedSkin != cur.selectedSkin && saved.selectedSkin != skin.id) {
+                    GameCatalog.SWORD_SKINS.find { it.id == saved.selectedSkin }
+                } else null
+                showBanner(
+                    when {
+                        newlyEquipped != null -> "LV.$newLv! UNLOCKED & EQUIPPED ${newlyEquipped.name}!"
+                        newLv > prevAccountLv -> "LEVEL UP! LV.$newLv · ${skin.name} LV.${currentSwordLv + 2}"
+                        else -> "${skin.name} LV.${currentSwordLv + 2}"
+                    }
+                )
+            } finally {
+                if (payWithCoins) purchaseInFlight = false
+            }
         }
     }
 
     fun buyShopUpgradeWithCoins(upg: ShopUpgradeDef) {
+        if (purchaseInFlight) return
         val cur = _profile.value
         val lv = cur.shopUpgrades[upg.id] ?: 0
         if (lv >= upg.maxLevel) return
         val cost = upg.coinCosts[lv]
         if (cur.coins < cost) return
+        purchaseInFlight = true
         val xp = ProgressionSystem.computePurchaseProgressionXp(cost)
         val nextUpgs = cur.shopUpgrades.toMutableMap().apply { put(upg.id, lv + 1) }
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                cur.copy(shopUpgrades = nextUpgs), -cost, xp, "upg_${upg.id}_${lv + 1}", "${upg.name} Lv.${lv + 1}", "upgrade"
-            )
-            _profile.value = saved
-            soundEngine.play("levelUp")
-            showBanner("${upg.name} Lv.${lv + 1}! +$xp XP")
+            try {
+                val saved = repository.recordCoinReward(
+                    cur.copy(shopUpgrades = nextUpgs), -cost, xp, "upg_${upg.id}_${lv + 1}", "${upg.name} Lv.${lv + 1}", "upgrade"
+                )
+                _profile.value = saved
+                soundEngine.play("levelUp")
+                showBanner("${upg.name} Lv.${lv + 1}! +$xp XP")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -841,6 +955,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val lv = cur.shopUpgrades[upg.id] ?: 0
         if (lv >= upg.maxLevel) return
         soundEngine.play("click")
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
+        resetContinuousAdStreak()
         adMobManager.showRewardedCoinsAd(
             activity = activity,
             onBeforeShow = { soundEngine.pause() },
@@ -883,8 +1002,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         unlockEmojiIdx: Int?,
         totalCost: Int
     ) {
+        if (purchaseInFlight) return
         val cur = _profile.value
         if (cur.coins < totalCost) return
+        purchaseInFlight = true
         val xp = ProgressionSystem.computePurchaseProgressionXp(totalCost)
         val next = cur.copy(
             unlockedFaces = if (unlockFaceIdx != null) cur.unlockedFaces + unlockFaceIdx else cur.unlockedFaces,
@@ -893,10 +1014,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             customFace = cfg.copy(enabled = true)
         )
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(next, -totalCost, xp, "custom_face_bundle", "Custom Warrior Style", "purchase")
-            _profile.value = saved
-            soundEngine.play("levelUp")
-            showBanner("Style Unlocked! +$xp XP")
+            try {
+                val saved = repository.recordCoinReward(next, -totalCost, xp, "custom_face_bundle", "Custom Warrior Style", "purchase")
+                _profile.value = saved
+                soundEngine.play("levelUp")
+                showBanner("Style Unlocked! +$xp XP")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -913,26 +1038,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun purchaseTaunt(taunt: TauntDef) {
+        if (purchaseInFlight) return
         val cur = _profile.value
         if (cur.coins < taunt.coinCost || taunt.id in cur.unlockedTaunts) return
+        purchaseInFlight = true
         val xp = ProgressionSystem.computePurchaseProgressionXp(taunt.coinCost)
         val next = cur.copy(
             unlockedTaunts = cur.unlockedTaunts + taunt.id,
             deathMessage = taunt.text
         )
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(next, -taunt.coinCost, xp, "taunt_${taunt.id}", "Taunt: ${taunt.text}", "purchase")
-            _profile.value = saved
-            soundEngine.play("levelUp")
-            showBanner("Taunt Unlocked! +$xp XP")
-        }
-    }
-
-    fun refreshOpenRooms() {
-        viewModelScope.launch {
-            _roomsLoading.value = true
-            _openRooms.value = repository.fetchOpenRooms()
-            _roomsLoading.value = false
+            try {
+                val saved = repository.recordCoinReward(next, -taunt.coinCost, xp, "taunt_${taunt.id}", "Taunt: ${taunt.text}", "purchase")
+                _profile.value = saved
+                soundEngine.play("levelUp")
+                showBanner("Taunt Unlocked! +$xp XP")
+            } finally {
+                purchaseInFlight = false
+            }
         }
     }
 
@@ -945,6 +1068,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (launchJob?.isActive == true) return
         soundEngine.play("click")
+        resetContinuousAdStreak()
+        postDeathDelayJob?.cancel()
         respawnJob?.cancel()
         _activeModal.value = null
         _lastChance.value = null
@@ -956,6 +1081,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _reviveProgress.value = 1f
         _paused.value = false
         coinReviveCount = 0
+        matchRewardRecorded = false
 
         var p = _profile.value
         if (!p.tutorialCompleted && p.tutorialStep >= PlayerProfile.TUTORIAL_PLAY_READY) {
@@ -964,17 +1090,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         val targetMap = mapOverride ?: p.selectedMap
         val resolvedMapName = GameCatalog.ARENA_MAPS.find { it.id == targetMap }?.name ?: targetMap
+        val activeRoomCode = if (roomCode == "BT-DUO") "BT-DUO" else null
         val resolvedModeLabel = when {
-            roomCode == "BT-DUO" -> "LOCAL DUO"
+            activeRoomCode == "BT-DUO" -> if (bluetoothManager.state.value.coopAllies) "BT CO-OP" else "BT PVP DUEL"
             friendsOnly -> "FRIENDS ONLY"
-            !roomCode.isNullOrBlank() -> "SQUAD ROOM"
             else -> "SOLO ARENA"
         }
 
+        // Remember active match configuration so Restart preserves Bluetooth room & No-Bot mode
+        lastMatchMapId = targetMap
+        lastMatchFriendBots = friendBots
+        lastMatchRoomCode = activeRoomCode
+        lastMatchFriendsOnly = friendsOnly
+
         launchJob = viewModelScope.launch {
-            if (!roomCode.isNullOrBlank()) {
-                repository.pingRoomReservation(targetMap, roomCode)
-            }
+            val roomLimit = if (friendsOnly) friendBots.coerceIn(1, 4) else 4
             _loadingState.value = LoadingCountdownState(
                 active = true,
                 stage = "Preparing Arena...",
@@ -982,7 +1112,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 countdownLabel = null,
                 mapName = resolvedMapName,
                 modeLabel = resolvedModeLabel,
-                fighterCount = 0
+                fighterCount = 1
             )
             delay(220)
             _loadingState.value = LoadingCountdownState(
@@ -992,10 +1122,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 countdownLabel = null,
                 mapName = resolvedMapName,
                 modeLabel = resolvedModeLabel,
-                fighterCount = 0
+                fighterCount = 1
             )
 
-            val roomLimit = if (friendsOnly) friendBots.coerceIn(1, 4) else 4
             battleSimulation = LocalSimulation(
                 isDemo = false,
                 mapId = targetMap,
@@ -1004,13 +1133,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 friendsOnly = friendsOnly,
                 roomMaxPlayers = roomLimit
             )
+            if (activeRoomCode == "BT-DUO") {
+                battleSimulation.btPeerName = bluetoothManager.state.value.connectedPeerName
+                battleSimulation.btCoopAllies = bluetoothManager.state.value.coopAllies
+            }
             battleSimulation.startNewMatch(
                 playerName = p.username,
                 characterId = p.selectedCharacter,
                 skinId = p.selectedSkin,
                 colorTheme = resolveColorTheme(p),
                 deathMessage = p.deathMessage,
-                roomCode = roomCode,
+                roomCode = activeRoomCode,
                 skillLevel = p.accountLevel,
                 shopUpgrades = p.shopUpgrades
             )
@@ -1038,7 +1171,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     countdownLabel = digit,
                     mapName = resolvedMapName,
                     modeLabel = resolvedModeLabel,
-                    fighterCount = totalFighters
+                    fighterCount = maxOf(totalFighters, battleSimulation.players.size)
                 )
                 soundEngine.play(if (digit == "FIGHT!") "tierUp" else "click")
                 delay(waitMs)
@@ -1095,38 +1228,66 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             _killerSpotlight.value = ks
         }
         if (events.respawnRequested) {
-            triggerLastChanceRevive()
+            postDeathDelayJob?.cancel()
+            postDeathDelayJob = viewModelScope.launch {
+                delay(3000L)
+                while (_paused.value && _screen.value == ScreenMode.PLAYING && !battleSimulation.matchEnded) {
+                    delay(150L)
+                }
+                if (!battleSimulation.matchEnded && _screen.value == ScreenMode.PLAYING) {
+                    triggerLastChanceRevive()
+                }
+            }
         }
         events.matchSummary?.let { summary ->
-            respawnJob?.cancel()
-            _respawnCountdown.value = null
-            _lastChance.value = null
-            viewModelScope.launch {
-                val curProfile = _profile.value
-                val nextStep = nextStepAfterFirstMatch(curProfile)
-                val prevSkin = curProfile.selectedSkin
-                val prevLv = curProfile.accountLevel
-                val updated = repository.recordMatchResult(
-                    curProfile.copy(tutorialStep = nextStep),
-                    summary
-                )
-                _profile.value = updated
-                demoSimulation.updateDemoLoadout(
-                    updated.selectedCharacter,
-                    updated.selectedSkin,
-                    resolveColorTheme(updated),
-                    updated.username
-                )
-                if (updated.selectedSkin != prevSkin && updated.accountLevel > prevLv) {
-                    val unlockedSword = GameCatalog.SWORD_SKINS.find { it.id == updated.selectedSkin }
-                    if (unlockedSword != null) {
-                        soundEngine.play("levelUp")
-                        showBanner("LV.${updated.accountLevel}! UNLOCKED & EQUIPPED ${unlockedSword.name}!")
-                    }
+            val waitMs = if (summary.reason == "eliminated") 3000L else 0L
+            handleMatchSummary(summary, delayBeforeShowMs = waitMs)
+        }
+    }
+
+    private fun handleMatchSummary(summary: MatchSummary, delayBeforeShowMs: Long) {
+        if (matchRewardRecorded) return
+        matchRewardRecorded = true
+        gamesSinceInterstitial += 1
+        if (gamesSinceInterstitial >= nextInterstitialThreshold - 1) {
+            adMobManager.loadPostMatchInterstitialAd()
+        }
+        postDeathDelayJob?.cancel()
+        respawnJob?.cancel()
+        _respawnCountdown.value = null
+        _lastChance.value = null
+        postDeathDelayJob = viewModelScope.launch {
+            val curProfile = _profile.value
+            val nextStep = nextStepAfterFirstMatch(curProfile)
+            val prevSkin = curProfile.selectedSkin
+            val prevLv = curProfile.accountLevel
+            val updated = repository.recordMatchResult(
+                curProfile.copy(tutorialStep = nextStep),
+                summary
+            )
+            _profile.value = updated
+            demoSimulation.updateDemoLoadout(
+                updated.selectedCharacter,
+                updated.selectedSkin,
+                resolveColorTheme(updated),
+                updated.username
+            )
+            if (delayBeforeShowMs > 0L) {
+                delay(delayBeforeShowMs)
+                while (_paused.value && _screen.value == ScreenMode.PLAYING) {
+                    delay(150L)
                 }
-                _killerSpotlight.value = null
-                _deathSummary.value = summary
             }
+            if (_screen.value != ScreenMode.PLAYING) return@launch
+            if (updated.selectedSkin != prevSkin && updated.accountLevel > prevLv) {
+                val unlockedSword = GameCatalog.SWORD_SKINS.find { it.id == updated.selectedSkin }
+                if (unlockedSword != null) {
+                    soundEngine.play("levelUp")
+                    showBanner("LV.${updated.accountLevel}! UNLOCKED & EQUIPPED ${unlockedSword.name}!")
+                }
+            }
+            _killerSpotlight.value = null
+            _deathSummary.value = summary
         }
     }
 
@@ -1148,53 +1309,100 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun broadcastLocalStateIfConnected() {
-        if (bluetoothManager.state.value.connectionState != BtConnectionState.CONNECTED) return
-        val now = System.currentTimeMillis()
-        if (now - lastBtSendMs < 50L) return
-        lastBtSendMs = now
         val local = battleSimulation.findLocalPlayer() ?: return
-        bluetoothManager.sendPlayerState(
-            BtGamePacket.PlayerState(
-                x = local.x,
-                y = local.y,
-                vx = local.vx,
-                vy = local.vy,
-                aimAngle = local.aimAngle,
-                swordCount = local.swordCount,
-                score = local.score,
-                kills = local.kills,
-                alive = local.alive,
-                boosting = local.boosting,
-                dashing = local.dashTimer > 0f,
-                parrying = false,
-                skinId = local.skinId,
-                name = local.name
-            )
-        )
+        val p = _profile.value
+        val localCustomFace = if (p.customFace.enabled) p.customFace else null
+        if (bluetoothManager.state.value.connectionState == BtConnectionState.CONNECTED) {
+            val now = System.currentTimeMillis()
+            if (now - lastBtSendMs >= 50L) {
+                lastBtSendMs = now
+                bluetoothManager.sendPlayerState(
+                    BtGamePacket.PlayerState(
+                        x = local.x,
+                        y = local.y,
+                        vx = local.vx,
+                        vy = local.vy,
+                        aimAngle = local.aimAngle,
+                        swordCount = local.swordCount,
+                        score = local.score,
+                        kills = local.kills,
+                        alive = local.alive,
+                        boosting = local.boosting,
+                        dashing = local.dashTimer > 0f,
+                        parrying = false,
+                        skinId = local.skinId,
+                        name = local.name,
+                        characterId = local.characterId,
+                        colorTheme = local.colorTheme,
+                        deathMessage = local.deathMessage,
+                        customFace = localCustomFace
+                    )
+                )
+            }
+        }
     }
 
     fun togglePause() {
         soundEngine.play("click")
+        resetContinuousAdStreak()
         _paused.value = !_paused.value
     }
 
-    fun leaveArena() {
-        soundEngine.play("click")
-        respawnJob?.cancel()
-        _respawnCountdown.value = null
-        _lastChance.value = null
-        _paused.value = false
-        _deathSummary.value = null
-        _killerSpotlight.value = null
-        _killConfirm.value = null
-        coinReviveCount = 0
-        val cur = _profile.value
-        val nextStep = nextStepAfterFirstMatch(cur)
-        if (nextStep != cur.tutorialStep) {
-            saveAndApplyProfile(cur.copy(tutorialStep = nextStep))
+    private fun maybeShowPostMatchInterstitial(activity: Activity?, onContinue: () -> Unit) {
+        if (gamesSinceInterstitial >= nextInterstitialThreshold &&
+            activity != null &&
+            adMobManager.isInternetConnected()
+        ) {
+            var continued = false
+            fun proceedOnce() {
+                if (continued) return
+                continued = true
+                onContinue()
+            }
+            adMobManager.showPostMatchInterstitialAd(
+                activity = activity,
+                onBeforeShow = { soundEngine.pause() },
+                onAfterDismiss = {
+                    soundEngine.resume()
+                    gamesSinceInterstitial = 0
+                    nextInterstitialThreshold = Random.nextInt(3, 5)
+                    proceedOnce()
+                },
+                onAdNotReady = { proceedOnce() },
+                onBlocked = { proceedOnce() }
+            )
+        } else {
+            onContinue()
         }
-        _screen.value = ScreenMode.MAIN_MENU
-        soundEngine.setTheme("lobby")
+    }
+
+    fun leaveArena(activity: Activity? = null) {
+        soundEngine.play("click")
+        resetContinuousAdStreak()
+        val wasFinished = battleSimulation.matchEnded || _deathSummary.value != null
+        val completeLeave = {
+            postDeathDelayJob?.cancel()
+            respawnJob?.cancel()
+            _respawnCountdown.value = null
+            _lastChance.value = null
+            _paused.value = false
+            _deathSummary.value = null
+            _killerSpotlight.value = null
+            _killConfirm.value = null
+            coinReviveCount = 0
+            val cur = _profile.value
+            val nextStep = nextStepAfterFirstMatch(cur)
+            if (nextStep != cur.tutorialStep) {
+                saveAndApplyProfile(cur.copy(tutorialStep = nextStep))
+            }
+            _screen.value = ScreenMode.MAIN_MENU
+            soundEngine.setTheme("lobby")
+        }
+        if (wasFinished) {
+            maybeShowPostMatchInterstitial(activity, completeLeave)
+        } else {
+            completeLeave()
+        }
     }
 
     fun activatePowerUp(kind: String) {
@@ -1252,27 +1460,36 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reviveWithCoins() {
+        if (reviveInFlight) return
         val snap = _lastChance.value ?: return
         val cur = _profile.value
         if (cur.coins < snap.reviveCost) {
             showBanner("Need ${snap.reviveCost} coins to revive!")
             return
         }
+        reviveInFlight = true
         coinReviveCount += 1
+        postDeathDelayJob?.cancel()
         respawnJob?.cancel()
         _lastChance.value = null
         _respawnCountdown.value = null
         _killerSpotlight.value = null
+        // Immediately reflect deduction in memory to prevent double-spend before persistence finishes
+        _profile.value = cur.copy(coins = (cur.coins - snap.reviveCost).coerceAtLeast(0))
         viewModelScope.launch {
-            val saved = repository.recordCoinReward(
-                cur,
-                -snap.reviveCost,
-                0,
-                "revive_coins",
-                "Last Chance Revive",
-                "revive"
-            )
-            _profile.value = saved
+            try {
+                val saved = repository.recordCoinReward(
+                    _profile.value,
+                    -snap.reviveCost,
+                    0,
+                    "revive_coins",
+                    "Last Chance Revive",
+                    "revive"
+                )
+                _profile.value = saved
+            } finally {
+                reviveInFlight = false
+            }
         }
         battleSimulation.reviveLocalPlayerInPlace()
         _hud.value = battleSimulation.getHudSnapshot()
@@ -1282,7 +1499,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reviveWithAd(activity: Activity?) {
         if (_lastChance.value == null) return
+        if (!adMobManager.isInternetConnected()) {
+            showBanner("Please connect to internet")
+            return
+        }
         // Pause countdown timer while skippable ad displays and revive at death spot on close
+        postDeathDelayJob?.cancel()
         respawnJob?.cancel()
         var reviveHandled = false
 
@@ -1319,6 +1541,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun skipReviveToResult() {
+        postDeathDelayJob?.cancel()
         respawnJob?.cancel()
         _lastChance.value = null
         _respawnCountdown.value = null
@@ -1326,18 +1549,53 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (!battleSimulation.matchEnded) {
             battleSimulation.finishMatch()
             battleSimulation.pendingEvents.matchSummary?.let { summary ->
-                onSimStepEvents(battleSimulation.pendingEvents)
+                battleSimulation.pendingEvents.matchSummary = null
+                handleMatchSummary(summary, delayBeforeShowMs = 0L)
             }
         }
     }
 
-    fun restartMatch() {
+    fun restartMatch(activity: Activity? = null) {
         soundEngine.play("click")
-        startSoloMatch(boostedStart = false)
+        val launchRestart = {
+            val prevRoomCode = lastMatchRoomCode
+            val prevMap = lastMatchMapId ?: _profile.value.selectedMap
+            val prevFriendsOnly = lastMatchFriendsOnly
+            val prevFriendBots = lastMatchFriendBots
+
+            if (prevRoomCode == "BT-DUO") {
+                val st = bluetoothManager.state.value
+                bluetoothManager.setFriendsOnly(prevFriendsOnly)
+                if (st.connectionState == BtConnectionState.CONNECTED) {
+                    bluetoothManager.sendStartMatch(
+                        prevMap,
+                        st.coopAllies,
+                        _profile.value.username,
+                        prevFriendsOnly
+                    )
+                }
+                startSoloMatch(
+                    mapOverride = prevMap,
+                    friendBots = 0,
+                    roomCode = "BT-DUO",
+                    friendsOnly = prevFriendsOnly,
+                    boostedStart = false
+                )
+            } else {
+                startSoloMatch(
+                    mapOverride = prevMap,
+                    friendBots = prevFriendBots,
+                    roomCode = null,
+                    friendsOnly = prevFriendsOnly,
+                    boostedStart = false
+                )
+            }
+        }
+        maybeShowPostMatchInterstitial(activity, launchRestart)
     }
 
     fun restartWithBoostAd(activity: Activity?) {
-        restartMatch()
+        restartMatch(activity)
     }
 
     fun executeAutoRespawn() {

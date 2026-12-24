@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -93,10 +94,15 @@ fun ArenaCanvas(
                         onStepEvents(events)
                     }
 
-                    val target = simulation.findLocalPlayer()
-                        ?: simulation.players.firstOrNull { it.alive }
+                    val localPlayer = simulation.findLocalPlayer()
+                    val target = if (localPlayer != null && !localPlayer.alive && !isDemo) {
+                        simulation.players.firstOrNull { it.id == simulation.lastKillerId && it.alive }
+                            ?: localPlayer
+                    } else {
+                        localPlayer ?: simulation.players.firstOrNull { it.alive }
+                    }
                     if (target != null) {
-                        val posLerp = min(1f, 10f * rawDt)
+                        val posLerp = min(1f, (if (localPlayer?.alive == false) 5.5f else 10f) * rawDt)
                         val leadX = if (isDemo) target.x else target.x + target.vx * 0.12f
                         val leadY = if (isDemo) target.y else target.y + target.vy * 0.12f
                         camX += (leadX - camX) * posLerp
@@ -156,22 +162,38 @@ fun ArenaCanvas(
                 )
             }
 
-            // Subtle left-side Boost touch indicator (20% opacity)
+            // Left-side Boost touch indicator with live finite Nitro gauge arc
             if (!isDemo) {
                 val lp = leftTouchPos
                 if (lp != null) {
-                    val ringStroke = with(density) { 2.5.dp.toPx() }
+                    val localPlayer = simulation.findLocalPlayer()
+                    val energyFrac = ((localPlayer?.boostEnergy ?: 100f) / 100f).coerceIn(0f, 1f)
+                    val exhausted = localPlayer?.boostExhausted == true
+                    val rPx = with(density) { 40.dp.toPx() }
+                    val ringStroke = with(density) { 3.dp.toPx() }
+                    val arcColor = if (exhausted) Color(0xFF94A3B8).copy(alpha = 0.55f) else Color(0xFFFB923C).copy(alpha = 0.78f)
                     drawCircle(
-                        color = Color(0xFFFB923C).copy(alpha = 0.08f),
-                        radius = with(density) { 40.dp.toPx() },
+                        color = arcColor.copy(alpha = 0.10f),
+                        radius = rPx,
                         center = lp
                     )
                     drawCircle(
-                        color = Color(0xFFFB923C).copy(alpha = 0.20f),
-                        radius = with(density) { 40.dp.toPx() },
+                        color = arcColor.copy(alpha = 0.18f),
+                        radius = rPx,
                         center = lp,
                         style = Stroke(width = ringStroke)
                     )
+                    if (energyFrac > 0.01f) {
+                        drawArc(
+                            color = arcColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * energyFrac,
+                            useCenter = false,
+                            topLeft = Offset(lp.x - rPx, lp.y - rPx),
+                            size = Size(rPx * 2f, rPx * 2f),
+                            style = Stroke(width = ringStroke, cap = StrokeCap.Round)
+                        )
+                    }
                 }
 
                 // Responsive floating virtual joystick: clean orange ring outline + solid orange inner dot

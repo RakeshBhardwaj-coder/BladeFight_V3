@@ -1,0 +1,202 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidOnlineRoom(data) {
+      return data.roomCode is string && isValidRoomCode(data.roomCode) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 32 &&
+             data.mapId is string && data.mapId.size() >= 1 && data.mapId.size() <= 48 &&
+             data.maxPlayers is int && data.maxPlayers >= 1 && data.maxPlayers <= 4 &&
+             data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 4 &&
+             data.isPublic is bool &&
+             (!('friendsOnly' in data) || data.friendsOnly is bool) &&
+             data.status in ['waiting', 'active', 'finished'] &&
+             data.memberUids is list && data.memberUids.size() <= 4 &&
+             (data.memberUids.size() == 0 || data.memberUids[0] is string) &&
+             data.memberUids.size() == data.playerCount &&
+             data.playerCount <= data.maxPlayers &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoomPlayer(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.roomCode is string && isValidRoomCode(data.roomCode) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 32 &&
+             data.characterId is string && data.characterId.size() >= 1 && data.characterId.size() <= 48 &&
+             data.skinId is string && data.skinId.size() >= 1 && data.skinId.size() <= 48 &&
+             data.colorTheme is string && data.colorTheme.size() >= 1 && data.colorTheme.size() <= 32 &&
+             data.deathMessage is string && data.deathMessage.size() <= 120 &&
+             data.botFaceIndex is int && data.botFaceIndex >= -1 && data.botFaceIndex <= 64 &&
+             data.x is number && data.x >= -1000000 && data.x <= 1000000 &&
+             data.y is number && data.y >= -1000000 && data.y <= 1000000 &&
+             data.vx is number && data.vx >= -20000 && data.vx <= 20000 &&
+             data.vy is number && data.vy >= -20000 && data.vy <= 20000 &&
+             data.aimAngle is number &&
+             data.swordCount is int && data.swordCount >= 0 && data.swordCount <= 10000 &&
+             data.score is int && data.score >= 0 && data.score <= 100000000 &&
+             data.kills is int && data.kills >= 0 && data.kills <= 10000 &&
+             data.alive is bool &&
+             data.boosting is bool &&
+             data.dashing is bool &&
+             (!('customFaceEnabled' in data) || data.customFaceEnabled is bool) &&
+             (!('faceIndex' in data) || (data.faceIndex is int && data.faceIndex >= 0 && data.faceIndex <= 64)) &&
+             (!('eyeIndex' in data) || (data.eyeIndex is int && data.eyeIndex >= 0 && data.eyeIndex <= 64)) &&
+             (!('mouthIndex' in data) || (data.mouthIndex is int && data.mouthIndex >= 0 && data.mouthIndex <= 64)) &&
+             (!('eyeScale' in data) || (data.eyeScale is number && data.eyeScale >= 0.5 && data.eyeScale <= 2.0)) &&
+             (!('eyeY' in data) || (data.eyeY is number && data.eyeY >= -1.0 && data.eyeY <= 1.0)) &&
+             (!('mouthScale' in data) || (data.mouthScale is number && data.mouthScale >= 0.5 && data.mouthScale <= 2.0)) &&
+             (!('mouthY' in data) || (data.mouthY is number && data.mouthY >= -1.0 && data.mouthY <= 1.0)) &&
+             (!('faceTint' in data) || (data.faceTint is string && data.faceTint.size() <= 32)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /rooms/{roomCode} {
+      // Any authenticated player can fetch a room by its exact invite code
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+
+      // Public Lobby list only exposes explicitly public rooms
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUid', 'hostName', 'mapId',
+                         'maxPlayers', 'playerCount', 'memberUids',
+                         'isPublic', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUid', 'hostName', 'mapId',
+                         'maxPlayers', 'playerCount', 'memberUids',
+                         'isPublic', 'friendsOnly', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidOnlineRoom(incoming()) &&
+                       incoming().roomCode == roomCode &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().playerCount == 1;
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidOnlineRoom(incoming()) &&
+                       existing().status != 'finished' &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action: Join or re-join room (preserves existing members)
+                         (
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'playerCount', 'status', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action: Leave room (only removes self)
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'playerCount', 'status', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action: Host room configuration / status update
+                         (
+                           existing().hostUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'mapId', 'maxPlayers', 'isPublic', 'friendsOnly', 'status', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       (
+                         existing().hostUid == request.auth.uid ||
+                         (existing().memberUids.size() == 1 && request.auth.uid in existing().memberUids)
+                       );
+
+      match /players/{playerId} {
+        allow get: if isSignedIn() && isValidRoomCode(roomCode) && isValidId(playerId);
+
+        // Client query filters by .whereEqualTo("roomCode", roomCode)
+        allow list: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       resource.data.roomCode == roomCode;
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(playerId) &&
+                         request.auth.uid == playerId &&
+                         incoming().keys().hasAll([
+                           'userId', 'roomCode', 'name', 'characterId', 'skinId',
+                           'colorTheme', 'deathMessage', 'botFaceIndex',
+                           'x', 'y', 'vx', 'vy', 'aimAngle',
+                           'swordCount', 'score', 'kills',
+                           'alive', 'boosting', 'dashing', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'roomCode', 'name', 'characterId', 'skinId',
+                           'colorTheme', 'deathMessage', 'botFaceIndex',
+                           'customFaceEnabled', 'faceIndex', 'eyeIndex', 'mouthIndex',
+                           'eyeScale', 'eyeY', 'mouthScale', 'mouthY', 'faceTint',
+                           'x', 'y', 'vx', 'vy', 'aimAngle',
+                           'swordCount', 'score', 'kills',
+                           'alive', 'boosting', 'dashing', 'updatedAt'
+                         ]) &&
+                         isValidRoomPlayer(incoming()) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().roomCode == roomCode;
+
+        allow update: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(playerId) &&
+                         request.auth.uid == playerId &&
+                         isValidRoomPlayer(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().roomCode == existing().roomCode &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'characterId', 'skinId', 'colorTheme',
+                           'deathMessage', 'botFaceIndex',
+                           'customFaceEnabled', 'faceIndex', 'eyeIndex', 'mouthIndex',
+                           'eyeScale', 'eyeY', 'mouthScale', 'mouthY', 'faceTint',
+                           'x', 'y', 'vx', 'vy', 'aimAngle',
+                           'swordCount', 'score', 'kills',
+                           'alive', 'boosting', 'dashing', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(playerId) &&
+                         request.auth.uid == playerId;
+      }
+    }
+  }
+}

@@ -9,40 +9,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 private val Context.dataStore by preferencesDataStore(name = "bladefight_profile_prefs")
-
-data class OpenRoomInfo(
-    val roomId: String,
-    val roomCode: String,
-    val mode: String,
-    val mapId: String,
-    val phase: String,
-    val clients: Int,
-    val maxClients: Int
-)
 
 class GameRepository(private val context: Context) {
     private val dao = AppDatabase.getInstance(context).gameDao()
     private val profileKey = stringPreferencesKey("player_profile_json_v1")
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val profileMutex = Mutex()
 
     val leaderboardFlow: Flow<List<LeaderboardEntryEntity>> = dao.observeLeaderboard()
     val transactionsFlow: Flow<List<CoinTransactionEntity>> = dao.observeTransactions()
 
-    suspend fun loadProfile(): PlayerProfile = withContext(Dispatchers.IO) {
+    private suspend fun readLatestProfileInternal(): PlayerProfile {
         val prefs = context.dataStore.data.first()
         val rawJson = prefs[profileKey]
         val loaded = if (!rawJson.isNullOrBlank()) {
@@ -50,15 +33,23 @@ class GameRepository(private val context: Context) {
         } else {
             PlayerProfile()
         }
-        val reconciled = ProgressionSystem.normalizeAndReconcileProfile(loaded)
-        saveProfileInternal(reconciled)
-        reconciled
+        return ProgressionSystem.normalizeAndReconcileProfile(loaded)
+    }
+
+    suspend fun loadProfile(): PlayerProfile = withContext(Dispatchers.IO) {
+        profileMutex.withLock {
+            val reconciled = readLatestProfileInternal()
+            saveProfileInternal(reconciled)
+            reconciled
+        }
     }
 
     suspend fun saveProfile(profile: PlayerProfile): PlayerProfile = withContext(Dispatchers.IO) {
-        val reconciled = ProgressionSystem.normalizeAndReconcileProfile(profile)
-        saveProfileInternal(reconciled)
-        reconciled
+        profileMutex.withLock {
+            val reconciled = ProgressionSystem.normalizeAndReconcileProfile(profile)
+            saveProfileInternal(reconciled)
+            reconciled
+        }
     }
 
     private suspend fun saveProfileInternal(profile: PlayerProfile) {
@@ -72,32 +63,41 @@ class GameRepository(private val context: Context) {
         current: PlayerProfile,
         summary: MatchSummary
     ): PlayerProfile = withContext(Dispatchers.IO) {
-        val next = ProgressionSystem.applyMatchRewards(current, summary)
-        dao.insertLeaderboardEntry(
-            LeaderboardEntryEntity(
-                playerName = next.username,
-                score = summary.score,
-                kills = summary.kills,
-                survivalSeconds = summary.survivalTime.toInt(),
-                accountLevel = next.accountLevel,
-                isLocalPlayer = true
+        profileMutex.withLock {
+            val latest = readLatestProfileInternal()
+            val merged = latest.copy(
+                tutorialStep = maxOf(latest.tutorialStep, current.tutorialStep),
+                tutorialCompleted = latest.tutorialCompleted || current.tutorialCompleted
             )
-        )
-        if (summary.coinsEarned > 0 || summary.xpEarned > 0) {
-            dao.insertTransaction(
-                CoinTransactionEntity(
-                    id = "match_${System.currentTimeMillis()}",
-                    type = "match_reward",
-                    amount = summary.coinsEarned,
-                    balanceAfter = next.coins,
-                    xpAwarded = summary.xpEarned,
-                    itemKey = "arena_match",
-                    description = "${summary.kills} Kills · Score ${summary.score}"
+            val safeCoins = summary.coinsEarned.coerceIn(0, 2500)
+            val safeSummary = summary.copy(coinsEarned = safeCoins)
+            val next = ProgressionSystem.applyMatchRewards(merged, safeSummary)
+            dao.insertLeaderboardEntry(
+                LeaderboardEntryEntity(
+                    playerName = next.username,
+                    score = safeSummary.score,
+                    kills = safeSummary.kills,
+                    survivalSeconds = safeSummary.survivalTime.toInt(),
+                    accountLevel = next.accountLevel,
+                    isLocalPlayer = true
                 )
             )
+            if (safeSummary.coinsEarned > 0 || safeSummary.xpEarned > 0) {
+                dao.insertTransaction(
+                    CoinTransactionEntity(
+                        id = "match_${System.currentTimeMillis()}_${(100..999).random()}",
+                        type = "match_reward",
+                        amount = safeSummary.coinsEarned,
+                        balanceAfter = next.coins,
+                        xpAwarded = safeSummary.xpEarned,
+                        itemKey = "arena_match",
+                        description = "${safeSummary.kills} Kills · Score ${safeSummary.score}"
+                    )
+                )
+            }
+            saveProfileInternal(next)
+            next
         }
-        saveProfileInternal(next)
-        next
     }
 
     suspend fun recordCoinReward(
@@ -109,86 +109,92 @@ class GameRepository(private val context: Context) {
         type: String = "reward",
         strictSingleLevelUp: Boolean = false
     ): PlayerProfile = withContext(Dispatchers.IO) {
-        val baseNext = if (strictSingleLevelUp) {
-            ProgressionSystem.advanceExactlyOneLevel(
-                current.copy(
-                    coins = (current.coins + coinsDelta).coerceAtLeast(0),
-                    totalSpentCoins = if (coinsDelta < 0) current.totalSpentCoins + (-coinsDelta) else current.totalSpentCoins
+        profileMutex.withLock {
+            val latest = readLatestProfileInternal()
+            // Reject negative coin spends if the latest persisted balance is insufficient
+            if (coinsDelta < 0 && latest.coins + coinsDelta < 0) {
+                return@withLock latest
+            }
+            // Guard against claiming daily streak more than once for the same epoch day
+            if (type == "daily_streak" && current.lastDailyClaimEpochDay >= 0L &&
+                latest.lastDailyClaimEpochDay >= current.lastDailyClaimEpochDay
+            ) {
+                return@withLock latest
+            }
+            // Guard against duplicate login bonus claims
+            if (type == "login_bonus" && latest.loginBonusClaimed) {
+                return@withLock latest
+            }
+            val safeCoinsDelta = if (coinsDelta > 0) coinsDelta.coerceAtMost(2500) else coinsDelta
+            val merged = latest.copy(
+                uid = current.uid.ifBlank { latest.uid },
+                username = current.username.ifBlank { latest.username },
+                customName = latest.customName || current.customName,
+                email = current.email.ifBlank { latest.email },
+                authProvider = if (current.isLoggedIn) current.authProvider else latest.authProvider,
+                isLoggedIn = latest.isLoggedIn || current.isLoggedIn,
+                loginBonusClaimed = latest.loginBonusClaimed || current.loginBonusClaimed,
+                selectedCharacter = current.selectedCharacter,
+                selectedSkin = current.selectedSkin,
+                selectedMap = current.selectedMap,
+                selectedTileId = current.selectedTileId,
+                selectedCoinStyleId = current.selectedCoinStyleId,
+                selectedPropId = current.selectedPropId,
+                customFace = current.customFace,
+                deathMessage = current.deathMessage,
+                unlockedCharacters = latest.unlockedCharacters + current.unlockedCharacters,
+                unlockedSkins = latest.unlockedSkins + current.unlockedSkins,
+                unlockedMaps = latest.unlockedMaps + current.unlockedMaps,
+                unlockedTiles = latest.unlockedTiles + current.unlockedTiles,
+                unlockedCoinStyles = latest.unlockedCoinStyles + current.unlockedCoinStyles,
+                unlockedProps = latest.unlockedProps + current.unlockedProps,
+                unlockedFaces = latest.unlockedFaces + current.unlockedFaces,
+                unlockedEyes = latest.unlockedEyes + current.unlockedEyes,
+                unlockedEmojis = latest.unlockedEmojis + current.unlockedEmojis,
+                unlockedTaunts = latest.unlockedTaunts + current.unlockedTaunts,
+                unlockedAchievements = latest.unlockedAchievements + current.unlockedAchievements,
+                adProgress = latest.adProgress + current.adProgress.filter { (k, v) -> v >= (latest.adProgress[k] ?: 0) },
+                swordUpgrades = latest.swordUpgrades + current.swordUpgrades.filter { (k, v) -> v >= (latest.swordUpgrades[k] ?: 0) },
+                shopUpgrades = latest.shopUpgrades + current.shopUpgrades.filter { (k, v) -> v >= (latest.shopUpgrades[k] ?: 0) },
+                tutorialStep = maxOf(latest.tutorialStep, current.tutorialStep),
+                tutorialCompleted = latest.tutorialCompleted || current.tutorialCompleted,
+                dailyStreakDay = if (type == "daily_streak") current.dailyStreakDay else latest.dailyStreakDay,
+                lastDailyClaimEpochDay = if (type == "daily_streak") {
+                    maxOf(latest.lastDailyClaimEpochDay, current.lastDailyClaimEpochDay)
+                } else {
+                    latest.lastDailyClaimEpochDay
+                },
+                settings = current.settings
+            )
+            val baseNext = if (strictSingleLevelUp) {
+                ProgressionSystem.advanceExactlyOneLevel(
+                    merged.copy(
+                        coins = (latest.coins + safeCoinsDelta).coerceAtLeast(0),
+                        totalSpentCoins = if (safeCoinsDelta < 0) latest.totalSpentCoins + (-safeCoinsDelta) else latest.totalSpentCoins
+                    )
+                )
+            } else {
+                val prevLocked = latest.accountLevel.coerceIn(1, 200)
+                merged.copy(
+                    coins = (latest.coins + safeCoinsDelta).coerceAtLeast(0),
+                    xp = (latest.xp + xpDelta.coerceAtLeast(0)).coerceAtLeast(ProgressionSystem.getTotalXpForLevel(prevLocked)),
+                    totalSpentCoins = if (safeCoinsDelta < 0) latest.totalSpentCoins + (-safeCoinsDelta) else latest.totalSpentCoins
+                )
+            }
+            val next = ProgressionSystem.checkScoreUnlocks(baseNext)
+            dao.insertTransaction(
+                CoinTransactionEntity(
+                    id = "tx_${System.currentTimeMillis()}_${(100..999).random()}",
+                    type = type,
+                    amount = safeCoinsDelta,
+                    balanceAfter = next.coins,
+                    xpAwarded = xpDelta.coerceAtLeast(0),
+                    itemKey = itemKey,
+                    description = description
                 )
             )
-        } else {
-            val prevLocked = current.accountLevel.coerceIn(1, 200)
-            current.copy(
-                coins = (current.coins + coinsDelta).coerceAtLeast(0),
-                xp = (current.xp + xpDelta).coerceAtLeast(ProgressionSystem.getTotalXpForLevel(prevLocked)),
-                totalSpentCoins = if (coinsDelta < 0) current.totalSpentCoins + (-coinsDelta) else current.totalSpentCoins
-            )
-        }
-        val next = ProgressionSystem.checkScoreUnlocks(baseNext)
-        dao.insertTransaction(
-            CoinTransactionEntity(
-                id = "tx_${System.currentTimeMillis()}_${(100..999).random()}",
-                type = type,
-                amount = coinsDelta,
-                balanceAfter = next.coins,
-                xpAwarded = xpDelta,
-                itemKey = itemKey,
-                description = description
-            )
-        )
-        saveProfileInternal(next)
-        next
-    }
-
-    suspend fun fetchOpenRooms(): List<OpenRoomInfo> = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder()
-                .url("${GameConstants.MATCHMAKING_HTTP_BASE}/matchmake/arena")
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                val body = resp.body?.string().orEmpty()
-                val arr = JSONArray(body)
-                val out = mutableListOf<OpenRoomInfo>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val meta = obj.optJSONObject("metadata")
-                    out.add(
-                        OpenRoomInfo(
-                            roomId = obj.optString("roomId", ""),
-                            roomCode = meta?.optString("roomCode") ?: obj.optString("roomId", "").take(6).uppercase(),
-                            mode = meta?.optString("mode") ?: "battle_arena",
-                            mapId = meta?.optString("mapId") ?: "default_arena",
-                            phase = meta?.optString("phase") ?: "active",
-                            clients = obj.optInt("clients", 0),
-                            maxClients = obj.optInt("maxClients", GameConstants.MAX_ROOM_PARTICIPANTS)
-                        )
-                    )
-                }
-                out
-            }
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    suspend fun pingRoomReservation(mapId: String, roomCode: String): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val json = JSONObject().apply {
-                put("mode", "battle_arena")
-                put("mapId", mapId)
-                put("roomCode", roomCode)
-                put("private", true)
-            }
-            val body = json.toString().toRequestBody("application/json".toMediaType())
-            val req = Request.Builder()
-                .url("${GameConstants.MATCHMAKING_HTTP_BASE}/matchmake/create/arena")
-                .post(body)
-                .build()
-            httpClient.newCall(req).execute().use { it.isSuccessful }
-        } catch (_: Throwable) {
-            false
+            saveProfileInternal(next)
+            next
         }
     }
 
@@ -233,7 +239,7 @@ class GameRepository(private val context: Context) {
         obj.put("unlockedTaunts", JSONArray(p.unlockedTaunts.toList()))
         obj.put("unlockedAchievements", JSONArray(p.unlockedAchievements.toList()))
 
-        obj.put("rewardedWatchCount", p.rewardedWatchCount)
+        obj.put("rewardedWatchCount", 0)
         obj.put("email", p.email)
         obj.put("authProvider", p.authProvider)
         obj.put("isLoggedIn", p.isLoggedIn)
@@ -397,7 +403,7 @@ class GameRepository(private val context: Context) {
                 unlockedTaunts = strSet("unlockedTaunts", GameCatalog.TAUNT_OPTIONS.map { it.id }.toSet()),
                 unlockedAchievements = strSet("unlockedAchievements", emptySet()),
                 adProgress = adMap,
-                rewardedWatchCount = o.optInt("rewardedWatchCount", 0),
+                rewardedWatchCount = 0,
                 swordUpgrades = swordUpgMap,
                 shopUpgrades = upgMap,
                 customFace = customFace,

@@ -15,8 +15,16 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,14 +35,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
-import androidx.credentials.CredentialManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.signInWithGoogle
-import com.example.auth.signOutGoogle
+import com.example.auth.sendPasswordResetEmail
+import com.example.auth.signInWithEmail
+import com.example.auth.signOutAccount
+import com.example.auth.signUpWithEmail
 import com.example.model.ActiveModal
 import com.example.model.ScreenMode
 import com.example.ui.components.LocalRegisterTutorialTarget
@@ -45,8 +61,14 @@ import com.example.ui.screens.MainMenuScreen
 import com.example.ui.screens.SplashOverlay
 import com.example.ui.theme.AppStringsCatalog
 import com.example.ui.theme.BladeFightTheme
+import com.example.ui.theme.FredokaFontFamily
+import com.example.ui.theme.GoldTrim
 import com.example.ui.theme.LocalAppStrings
+import com.example.ui.theme.PanelBgBottom
+import com.example.ui.theme.PanelBgTop
+import com.example.ui.theme.WarmWhite
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
@@ -55,6 +77,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+        } catch (_: Throwable) {
+        }
         enableEdgeToEdge()
         setContent {
             BladeFightTheme {
@@ -82,7 +113,6 @@ private fun BladeFightRoot(vm: GameViewModel) {
     val profile by vm.profile.collectAsStateWithLifecycle()
     val screen by vm.screen.collectAsStateWithLifecycle()
     val activeModal by vm.activeModal.collectAsStateWithLifecycle()
-    val roomModalTab by vm.roomModalTab.collectAsStateWithLifecycle()
     val paused by vm.paused.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
     val killFeed by vm.killFeed.collectAsStateWithLifecycle()
@@ -94,28 +124,28 @@ private fun BladeFightRoot(vm: GameViewModel) {
     val reviveProgress by vm.reviveProgress.collectAsStateWithLifecycle()
     val hud by vm.hud.collectAsStateWithLifecycle()
     val loadingState by vm.loadingState.collectAsStateWithLifecycle()
-    val openRooms by vm.openRooms.collectAsStateWithLifecycle()
-    val roomsLoading by vm.roomsLoading.collectAsStateWithLifecycle()
     val btState by vm.btState.collectAsStateWithLifecycle()
     val leaderboard by vm.leaderboard.collectAsStateWithLifecycle()
     val transactions by vm.transactions.collectAsStateWithLifecycle()
 
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val authScope = rememberCoroutineScope()
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var menuMounted by rememberSaveable { mutableStateOf(false) }
     var authLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var authNotice by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(vm) {
         val auth = Firebase.auth
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
             val user = firebaseAuth.currentUser
-            if (user != null) {
+            if (user != null && !authLoading) {
                 vm.syncGoogleUser(
                     uid = user.uid,
                     displayName = user.displayName,
                     email = user.email,
-                    silent = true
+                    silent = true,
+                    provider = "email"
                 )
             }
         }
@@ -124,26 +154,9 @@ private fun BladeFightRoot(vm: GameViewModel) {
     }
 
     LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = authScope,
-            onAuthSuccess = { user ->
-                vm.syncGoogleUser(
-                    uid = user.uid,
-                    displayName = user.displayName,
-                    email = user.email,
-                    silent = true
-                )
-            },
-            onUnauthenticated = { }
-        )
-    }
-
-    LaunchedEffect(activity) {
-        if (activity != null && activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
+        vm.atlas.warmUpAsync(profile.customFace, profile.selectedSkin)
+        kotlinx.coroutines.delay(140L)
+        menuMounted = true
     }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
@@ -197,6 +210,7 @@ private fun BladeFightRoot(vm: GameViewModel) {
         LocalAppStrings provides appStrings
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+        if (menuMounted || screen == ScreenMode.PLAYING) {
         when (screen) {
             ScreenMode.MAIN_MENU -> {
                 MainMenuScreen(
@@ -237,15 +251,16 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onWatchAdCoins = { vm.watchRewardedForCoins(activity) },
                     onUpdatePlayerName = { vm.updatePlayerName(it) },
                     onShareGame = shareGameAction,
-                    onLeaveArena = { vm.leaveArena() },
+                    onLeaveArena = { vm.leaveArena(activity) },
                     onInstantRespawn = { vm.reviveWithCoins() },
                     onReviveAd = { vm.reviveWithAd(activity) },
                     onSkipRevive = { vm.skipReviveToResult() },
                     onActivatePowerUp = { kind -> vm.activatePowerUp(kind) },
-                    onPlayAgain = { vm.restartMatch() },
+                    onPlayAgain = { vm.restartMatch(activity) },
                     onSkipTutorial = { vm.skipTutorial() }
                 )
             }
+        }
         }
 
         when (activeModal) {
@@ -310,12 +325,15 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     atlas = vm.atlas,
                     authLoading = authLoading,
                     authError = authError,
-                    onGoogleSignIn = {
+                    authNotice = authNotice,
+                    onEmailSignIn = { email, password ->
                         authError = null
+                        authNotice = null
                         authLoading = true
-                        signInWithGoogle(
+                        signInWithEmail(
                             context = context,
-                            credentialManager = credentialManager,
+                            email = email,
+                            password = password,
                             scope = authScope,
                             onAuthSuccess = { user ->
                                 authLoading = false
@@ -324,16 +342,61 @@ private fun BladeFightRoot(vm: GameViewModel) {
                                     uid = user.uid,
                                     displayName = user.displayName,
                                     email = user.email,
-                                    silent = false
+                                    silent = false,
+                                    provider = "email"
                                 )
                             },
                             onAuthError = { msg ->
                                 authLoading = false
                                 authError = msg
-                            },
-                            onAuthCancelled = {
+                                vm.showBanner(msg)
+                            }
+                        )
+                    },
+                    onEmailSignUp = { email, password, displayName ->
+                        authError = null
+                        authNotice = null
+                        authLoading = true
+                        signUpWithEmail(
+                            context = context,
+                            email = email,
+                            password = password,
+                            displayName = displayName,
+                            scope = authScope,
+                            onAuthSuccess = { user ->
                                 authLoading = false
                                 authError = null
+                                vm.syncGoogleUser(
+                                    uid = user.uid,
+                                    displayName = user.displayName ?: displayName,
+                                    email = user.email,
+                                    silent = false,
+                                    provider = "email"
+                                )
+                            },
+                            onAuthError = { msg ->
+                                authLoading = false
+                                authError = msg
+                                vm.showBanner(msg)
+                            }
+                        )
+                    },
+                    onForgotPassword = { email ->
+                        authError = null
+                        authNotice = null
+                        authLoading = true
+                        sendPasswordResetEmail(
+                            context = context,
+                            email = email,
+                            scope = authScope,
+                            onSuccess = { msg ->
+                                authLoading = false
+                                authNotice = msg
+                                vm.showBanner(msg)
+                            },
+                            onError = { msg ->
+                                authLoading = false
+                                authError = msg
                             }
                         )
                     },
@@ -341,8 +404,8 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onLogout = {
                         authLoading = true
                         authError = null
-                        signOutGoogle(
-                            credentialManager = credentialManager,
+                        authNotice = null
+                        signOutAccount(
                             scope = authScope,
                             onSignOutComplete = {
                                 authLoading = false
@@ -352,6 +415,7 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     },
                     onClose = {
                         authError = null
+                        authNotice = null
                         vm.openModal(null)
                     }
                 )
@@ -393,10 +457,6 @@ private fun BladeFightRoot(vm: GameViewModel) {
 
             ActiveModal.ROOM -> {
                 RoomModal(
-                    initialTab = roomModalTab,
-                    selectedMap = profile.selectedMap,
-                    openRooms = openRooms,
-                    roomsLoading = roomsLoading,
                     btState = btState,
                     onRequestBtPermissions = {
                         btPermissionLauncher.launch(vm.bluetoothManager.requiredPermissions())
@@ -424,10 +484,6 @@ private fun BladeFightRoot(vm: GameViewModel) {
                     onConnectBtDevice = { addr, name -> vm.bluetoothManager.connectToDevice(addr, name) },
                     onDisconnectBt = { vm.bluetoothManager.disconnect() },
                     onStartBtMatch = { vm.startBluetoothMatch() },
-                    onRefreshRooms = { vm.refreshOpenRooms() },
-                    onStartFriendMatch = { allies, code, friendsOnly ->
-                        vm.startSoloMatch(friendBots = allies, roomCode = code, friendsOnly = friendsOnly)
-                    },
                     onClose = { vm.openModal(null) }
                 )
             }
@@ -443,6 +499,32 @@ private fun BladeFightRoot(vm: GameViewModel) {
                 targets = tutorialTargets,
                 onSkip = { vm.skipTutorial() }
             )
+        }
+
+        // Top-level Toast Banner rendered over active modals (Shop, Pause, Settings, Last Chance, Game Over)
+        val modalOrOverlayOpen = activeModal != null ||
+            (screen == ScreenMode.PLAYING && (paused || lastChance != null || deathSummary != null))
+        if (banner != null && modalOrOverlayOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(40f)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.verticalGradient(listOf(PanelBgTop, PanelBgBottom)))
+                    .border(2.5.dp, GoldTrim, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = banner!!,
+                    fontFamily = FredokaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = WarmWhite,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
 
         AnimatedVisibility(

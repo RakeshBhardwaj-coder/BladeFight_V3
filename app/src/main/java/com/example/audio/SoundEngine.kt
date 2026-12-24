@@ -9,6 +9,7 @@ import android.os.SystemClock
 import com.example.R
 import com.example.model.PlayerSettings
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * Low-latency SoundPool + MediaPlayer audio engine for BladeFight.io.
@@ -38,20 +39,30 @@ class SoundEngine(private val context: Context) {
     @Volatile private var fanfarePlaying: Boolean = false
 
     private val audioLock = Any()
+    private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "BladeFight-Audio").apply { isDaemon = true }
+    }
     private val lastPlayedMs = ConcurrentHashMap<String, Long>()
     private val loadedSamples = ConcurrentHashMap<Int, Boolean>()
 
-    private var soundPool: SoundPool? = null
-    private var clickSoundId: Int = 0
-    private var pickupSoundId: Int = 0
-    private var clashSoundId: Int = 0
-    private var killSoundId: Int = 0
-    private var shieldSoundId: Int = 0
+    @Volatile private var soundPool: SoundPool? = null
+    @Volatile private var clickSoundId: Int = 0
+    @Volatile private var pickupSoundId: Int = 0
+    @Volatile private var clashSoundId: Int = 0
+    @Volatile private var killSoundId: Int = 0
+    @Volatile private var shieldSoundId: Int = 0
 
     private var bgmPlayer: MediaPlayer? = null
     private var loadedBgmKey: String? = null
     private var fanfarePlayer: MediaPlayer? = null
     private var fanfarePausedMidway: Boolean = false
+
+    private fun runOnAudioThread(block: () -> Unit) {
+        try {
+            audioExecutor.execute(block)
+        } catch (_: Throwable) {
+        }
+    }
 
     internal fun cooldownMsFor(name: String): Long = when (name) {
         "coin", "sword_pickup" -> 65L
@@ -84,90 +95,104 @@ class SoundEngine(private val context: Context) {
             }
         }
         customMusicUri = parsedUri
-        synchronized(audioLock) {
-            if (isStarted) {
-                updateBgmStateLocked()
-                updateFanfareVolumeLocked()
+        runOnAudioThread {
+            synchronized(audioLock) {
+                if (isStarted) {
+                    updateBgmStateLocked()
+                    updateFanfareVolumeLocked()
+                }
             }
         }
     }
 
     fun setTheme(theme: String) {
         currentTheme = theme
-        synchronized(audioLock) {
-            // Stop any lingering end-of-match victory fanfare when starting battle or returning to lobby
-            stopFanfareLocked()
-            if (isStarted) {
-                updateBgmStateLocked()
+        runOnAudioThread {
+            synchronized(audioLock) {
+                // Stop any lingering end-of-match victory fanfare when starting battle or returning to lobby
+                stopFanfareLocked()
+                if (isStarted) {
+                    updateBgmStateLocked()
+                }
             }
         }
     }
 
     fun start() {
-        synchronized(audioLock) {
-            isStarted = true
-            isPaused = false
-            ensureSoundPoolLocked()
-            updateBgmStateLocked()
+        isStarted = true
+        isPaused = false
+        runOnAudioThread {
+            synchronized(audioLock) {
+                if (isStarted) {
+                    ensureSoundPoolLocked()
+                    updateBgmStateLocked()
+                }
+            }
         }
     }
 
     fun pause() {
-        synchronized(audioLock) {
-            isPaused = true
-            try {
-                soundPool?.autoPause()
-            } catch (_: Throwable) {
-            }
-            try {
-                if (bgmPlayer?.isPlaying == true) {
-                    bgmPlayer?.pause()
+        isPaused = true
+        runOnAudioThread {
+            synchronized(audioLock) {
+                try {
+                    soundPool?.autoPause()
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
-            }
-            try {
-                if (fanfarePlayer?.isPlaying == true) {
-                    fanfarePlayer?.pause()
-                    fanfarePausedMidway = true
+                try {
+                    if (bgmPlayer?.isPlaying == true) {
+                        bgmPlayer?.pause()
+                    }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
+                try {
+                    if (fanfarePlayer?.isPlaying == true) {
+                        fanfarePlayer?.pause()
+                        fanfarePausedMidway = true
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
     }
 
     fun resume() {
-        synchronized(audioLock) {
-            isPaused = false
-            try {
-                soundPool?.autoResume()
-            } catch (_: Throwable) {
-            }
-            if (isStarted) {
-                if (fanfarePausedMidway) {
-                    fanfarePausedMidway = false
-                    try {
-                        if (sfxEnabled && masterVolume > 0f && sfxVolume > 0f) {
-                            updateFanfareVolumeLocked()
-                            fanfarePlayer?.start()
-                        } else {
+        isPaused = false
+        runOnAudioThread {
+            synchronized(audioLock) {
+                try {
+                    soundPool?.autoResume()
+                } catch (_: Throwable) {
+                }
+                if (isStarted && !isPaused) {
+                    if (fanfarePausedMidway) {
+                        fanfarePausedMidway = false
+                        try {
+                            if (sfxEnabled && masterVolume > 0f && sfxVolume > 0f) {
+                                updateFanfareVolumeLocked()
+                                fanfarePlayer?.start()
+                            } else {
+                                stopFanfareLocked()
+                            }
+                        } catch (_: Throwable) {
                             stopFanfareLocked()
                         }
-                    } catch (_: Throwable) {
-                        stopFanfareLocked()
                     }
+                    updateBgmStateLocked()
                 }
-                updateBgmStateLocked()
             }
         }
     }
 
     fun stop() {
-        synchronized(audioLock) {
-            isStarted = false
-            isPaused = false
-            stopFanfareLocked()
-            releaseBgmLocked()
-            releaseSoundPoolLocked()
+        isStarted = false
+        isPaused = false
+        runOnAudioThread {
+            synchronized(audioLock) {
+                stopFanfareLocked()
+                releaseBgmLocked()
+                releaseSoundPoolLocked()
+            }
         }
     }
 
@@ -177,10 +202,12 @@ class SoundEngine(private val context: Context) {
         if (uri != null) {
             musicMode = "custom"
         }
-        synchronized(audioLock) {
-            loadedBgmKey = null
-            if (isStarted) {
-                updateBgmStateLocked()
+        runOnAudioThread {
+            synchronized(audioLock) {
+                loadedBgmKey = null
+                if (isStarted) {
+                    updateBgmStateLocked()
+                }
             }
         }
     }
@@ -191,10 +218,12 @@ class SoundEngine(private val context: Context) {
         if (musicMode == "custom") {
             musicMode = "game"
         }
-        synchronized(audioLock) {
-            loadedBgmKey = null
-            if (isStarted) {
-                updateBgmStateLocked()
+        runOnAudioThread {
+            synchronized(audioLock) {
+                loadedBgmKey = null
+                if (isStarted) {
+                    updateBgmStateLocked()
+                }
             }
         }
     }
@@ -207,17 +236,20 @@ class SoundEngine(private val context: Context) {
         lastPlayedMs[name] = now
 
         if (name == "victory") {
-            playVictoryFanfare()
+            runOnAudioThread { playVictoryFanfare() }
+            return
+        }
+
+        val pool = soundPool
+        if (pool == null) {
+            runOnAudioThread {
+                synchronized(audioLock) { ensureSoundPoolLocked() }
+            }
             return
         }
 
         val (soundId, gain, rate) = resolveSfxSpec(name) ?: return
         if (soundId == 0) return
-
-        val pool = soundPool ?: synchronized(audioLock) {
-            ensureSoundPoolLocked()
-            soundPool
-        } ?: return
 
         val vol = (masterVolume * sfxVolume * gain).coerceIn(0f, 1f)
         if (vol <= 0f) return

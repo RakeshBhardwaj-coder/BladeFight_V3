@@ -20,7 +20,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -85,25 +87,30 @@ fun ArenaMinimapCard(
                     )
 
                     for (d in minimap.dots) {
-                        val dx = cx + toMap(d.x)
-                        val dy = cy + toMap(d.y)
-                        val dotColor = when (d.kind) {
-                            "friend" -> Color(0xFF22C55E)
-                            "danger" -> Color(0xFFEF4444)
+                        val dist = kotlin.math.hypot(d.x.toDouble(), d.y.toDouble()).toFloat()
+                        val scale = if (dist > arenaR && dist > 0.01f) mapR / dist else mapR / arenaR
+                        val dx = cx + d.x * scale
+                        val dy = cy + d.y * scale
+                        val isOnlineOrFriend = d.kind == "friend" || d.isRemotePeer
+                        val dotColor = when {
+                            d.isRemotePeer -> EmeraldTop
+                            isOnlineOrFriend -> Color(0xFF22C55E)
+                            d.kind == "danger" -> Color(0xFFEF4444)
                             else -> Color(0xFFFACC15)
                         }
-                        if (d.kind == "friend") {
-                            drawCircle(color = Color(0xFF4ADE80).copy(alpha = 0.45f), radius = 7.2f, center = Offset(dx, dy))
-                            drawCircle(color = dotColor, radius = 4.6f, center = Offset(dx, dy))
+                        if (isOnlineOrFriend) {
+                            drawCircle(color = dotColor.copy(alpha = 0.42f), radius = 5.2.dp.toPx(), center = Offset(dx, dy))
+                            drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = Offset(dx, dy))
+                            drawCircle(color = dotColor, radius = 2.4.dp.toPx(), center = Offset(dx, dy))
                         } else {
-                            val dotR = if (d.isKing) 4.8f else 3.2f
+                            val dotR = (if (d.isKing) 3.0.dp else 2.2.dp).toPx()
                             drawCircle(color = dotColor, radius = dotR, center = Offset(dx, dy))
                         }
                     }
 
                     if (minimap.localAlive) {
-                        drawCircle(color = SkyTop.copy(alpha = 0.4f), radius = 8f, center = Offset(cx, cy))
-                        drawCircle(color = Color.White, radius = 4.2f, center = Offset(cx, cy))
+                        drawCircle(color = SkyTop.copy(alpha = 0.4f), radius = 4.8.dp.toPx(), center = Offset(cx, cy))
+                        drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(cx, cy))
                     }
                 }
 
@@ -166,238 +173,601 @@ fun PauseArenaModal(
 
     val clickSfx = LocalClickSound.current
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ModalBackdrop)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(14.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
             .clickable(enabled = false) {},
         contentAlignment = Alignment.Center
     ) {
+        val isWide = maxWidth >= 520.dp
+        val showRoomCard = !hud.roomCode.isNullOrBlank() || hud.onlinePlayers.any { it.isRemotePeer }
+
         CartoonPanel(
             goldTrim = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 430.dp)
-                .verticalScroll(rememberScrollState())
+                .widthIn(max = if (isWide) 680.dp else 420.dp)
+                .heightIn(max = maxHeight - 8.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                StudioDisplayTitle(text = "Paused", fontSize = 28.sp, color = GoldPrimary)
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (isWide) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(WellBg)
-                            .border(1.8.dp, GoldTrim.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = "Kills: ${hud.kills}",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            color = WarmWhite,
-                            maxLines = 1
-                        )
+                        StudioDisplayTitle(text = "Paused", fontSize = 24.sp, color = GoldPrimary)
+                        PauseStatsPillsRow(hud = hud)
                     }
+
+                    if (showRoomCard) {
+                        PauseRoomCodeAndPlayersCard(hud = hud)
+                    }
+
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(WellBg)
-                            .border(1.8.dp, BevelRimHighlight.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Colorize, contentDescription = null, tint = TealAccent, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = "Swords: ${hud.formattedSwordCount}",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            color = GoldPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(52.dp)
-                            .aspectRatio(327f / 152f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                clickSfx()
-                                onResume()
-                            }
-                            .testTag("resume_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = com.example.R.drawable.btn_ui_play),
-                            contentDescription = "Resume Play",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    ArcadeButton(
-                        onClick = onWatchAdCoins,
-                        topColor = GoldPrimary,
-                        bottomColor = GoldAmber,
-                        horizontalPadding = 18.dp,
-                        tag = "pause_watch_ad_button",
-                        modifier = Modifier
-                            .height(52.dp)
-                            .widthIn(min = 112.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.PlayCircle,
-                            contentDescription = "Watch Ad",
-                            tint = GoldDarkText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            "+$nextAdCoins",
-                            fontFamily = AlfaSlabOneFontFamily,
-                            fontSize = 15.sp,
-                            color = GoldDarkText,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                CartoonCard(
-                    bgColor = CardBg,
-                    bgColorBottom = CardBgBottom,
-                    borderColor = BevelRimHighlight.copy(alpha = 0.72f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                "PLAYER NAME",
-                                fontFamily = PoetsenOneFontFamily,
-                                fontSize = 11.sp,
-                                color = TealAccent
-                            )
-                            if (savedMsg) {
-                                Text(
-                                    "Saved!",
-                                    fontFamily = PoetsenOneFontFamily,
-                                    fontSize = 11.sp,
-                                    color = EmeraldTop
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CartoonWell(
-                                borderColor = GoldTrim.copy(alpha = 0.7f),
-                                modifier = Modifier.weight(1f).height(48.dp)
-                            ) {
-                                BasicTextField(
-                                    value = draftName,
-                                    onValueChange = { draftName = it.take(16); savedMsg = false },
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(GoldPrimary),
-                                    textStyle = TextStyle(
-                                        fontFamily = OswaldFontFamily,
-                                        color = WarmWhite,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(horizontal = 12.dp)
-                                )
-                            }
-                            ArcadeButton(
-                                onClick = {
+                        // Left column: Player Name + Mute / Settings
+                        Column(
+                            modifier = Modifier.weight(1.05f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PauseNameEditorCard(
+                                draftName = draftName,
+                                savedMsg = savedMsg,
+                                onNameChange = { draftName = it; savedMsg = false },
+                                onSave = {
                                     if (draftName.trim().isNotEmpty()) {
                                         onUpdateName(draftName)
                                         savedMsg = true
                                     }
+                                }
+                            )
+                            PauseMuteSettingsRow(
+                                muted = muted,
+                                onToggleMute = onToggleMute,
+                                onOpenSettings = onOpenSettings
+                            )
+                        }
+
+                        // Right column: Resume + Watch Ad + Leave Arena
+                        Column(
+                            modifier = Modifier.weight(0.95f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            PauseResumeAndAdRow(
+                                nextAdCoins = nextAdCoins,
+                                onResume = {
+                                    clickSfx()
+                                    onResume()
                                 },
-                                topColor = TealAccent,
-                                bottomColor = TealDeep,
-                                modifier = Modifier.height(48.dp)
+                                onWatchAdCoins = onWatchAdCoins
+                            )
+                            ArcadeButton(
+                                onClick = onLeave,
+                                topColor = CrimsonTop,
+                                bottomColor = CrimsonBottom,
+                                tag = "leave_arena_button",
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
                             ) {
-                                Text("Save", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite)
+                                Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = WarmWhite, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Leave Arena", fontFamily = PoetsenOneFontFamily, fontSize = 15.sp, color = WarmWhite, maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    StudioDisplayTitle(text = "Paused", fontSize = 24.sp, color = GoldPrimary)
+                    PauseStatsPillsRow(hud = hud)
+                    if (showRoomCard) {
+                        PauseRoomCodeAndPlayersCard(hud = hud)
+                    }
+                    PauseResumeAndAdRow(
+                        nextAdCoins = nextAdCoins,
+                        onResume = {
+                            clickSfx()
+                            onResume()
+                        },
+                        onWatchAdCoins = onWatchAdCoins
+                    )
+                    PauseNameEditorCard(
+                        draftName = draftName,
+                        savedMsg = savedMsg,
+                        onNameChange = { draftName = it; savedMsg = false },
+                        onSave = {
+                            if (draftName.trim().isNotEmpty()) {
+                                onUpdateName(draftName)
+                                savedMsg = true
+                            }
+                        }
+                    )
+                    PauseMuteSettingsRow(
+                        muted = muted,
+                        onToggleMute = onToggleMute,
+                        onOpenSettings = onOpenSettings
+                    )
+                    ArcadeButton(
+                        onClick = onLeave,
+                        topColor = CrimsonTop,
+                        bottomColor = CrimsonBottom,
+                        tag = "leave_arena_button",
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = WarmWhite, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Leave Arena", fontFamily = PoetsenOneFontFamily, fontSize = 15.sp, color = WarmWhite, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseRoomCodeAndPlayersCard(hud: HudSnapshot) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val clickSfx = LocalClickSound.current
+    var copied by remember { mutableStateOf(false) }
+
+    val isBt = hud.roomCode == "BT-DUO"
+    val isLive = hud.roomJoinedCount >= 2 || hud.onlinePlayers.any { it.isRemotePeer }
+    val statusColor = if (isLive) EmeraldTop else TealAccent
+
+    CartoonCard(
+        bgColor = CardBg,
+        bgColorBottom = CardBgBottom,
+        borderColor = statusColor.copy(alpha = 0.72f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pause_room_details_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isBt) {
+                    val btMode = if (hud.btCoopAllies) "Co-op Allies" else "PvP Duel"
+                    val btBots = if (hud.friendsOnly) "No Bots" else "With Bots"
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "BLUETOOTH · $btMode",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 11.sp,
+                            color = EmeraldTop,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${hud.btPeerName ?: "Waiting for peer..."} · $btBots",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = WarmWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "ROOM CODE · ${hud.roomJoinedCount}/${hud.roomMaxPlayers} ${if (isLive) "Live" else "Waiting"}",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 10.sp,
+                            color = statusColor,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = hud.roomCode.orEmpty(),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            letterSpacing = 1.5.sp,
+                            color = GoldPrimary,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("pause_room_code_text")
+                        )
+                    }
+                    if (!hud.roomCode.isNullOrBlank()) {
+                        ArcadeButton(
+                            onClick = {
+                                clickSfx()
+                                clipboard.setText(AnnotatedString(hud.roomCode))
+                                copied = true
+                            },
+                            topColor = if (copied) EmeraldTop else TealAccent,
+                            bottomColor = if (copied) EmeraldBottom else TealDeep,
+                            horizontalPadding = 12.dp,
+                            tag = "pause_copy_room_code_button",
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Room Code",
+                                tint = if (copied) EmeraldDarkText else WarmWhite,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                fontFamily = PoetsenOneFontFamily,
+                                fontSize = 13.sp,
+                                color = if (copied) EmeraldDarkText else WarmWhite,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (hud.onlinePlayers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "PLAYERS IN ARENA (${hud.onlinePlayers.size})",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp,
+                        color = MutedSlate
+                    )
+                    hud.onlinePlayers.forEach { pl ->
+                        val accent = when {
+                            pl.isLocal -> GoldPrimary
+                            pl.alive -> EmeraldTop
+                            else -> RoseDanger
+                        }
+                        val hpFrac = (pl.hp.toFloat() / pl.maxHp.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WellBg.copy(alpha = 0.82f))
+                                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                    )
+                                    Text(
+                                        text = if (pl.isLocal) "${pl.name} (YOU)" else pl.name,
+                                        fontFamily = DmSansFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        color = WarmWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val roleTag = when {
+                                        !pl.alive -> "KO"
+                                        pl.isHost -> "HOST"
+                                        pl.isRemotePeer -> "LIVE"
+                                        else -> null
+                                    }
+                                    if (roleTag != null) {
+                                        Text(
+                                            text = roleTag,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 8.sp,
+                                            color = if (!pl.alive) WarmWhite else Color(0xFF06251F),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(if (!pl.alive) RoseDanger else accent)
+                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = buildString {
+                                        append("⚔${pl.swords}")
+                                        append(" · ${pl.kills}K")
+                                        append(" · %,d".format(pl.score))
+                                        if (pl.isRemotePeer) append(" · ${pl.distance}m")
+                                    },
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp,
+                                    color = accent,
+                                    maxLines = 1
+                                )
+                            }
+                            if (pl.isRemotePeer && pl.maxHp > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Lv.${pl.level} · HP ${pl.hp}/${pl.maxHp}",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 8.5.sp,
+                                        color = MutedSlate,
+                                        maxLines = 1
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(CardBgBottom)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .fillMaxWidth(hpFrac.coerceAtLeast(0.02f))
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (hpFrac > 0.4f) EmeraldTop else RoseDanger)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${pl.coins}c",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 8.5.sp,
+                                        color = GoldPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                                val charName = GameCatalog.CHARACTERS.find { it.id == pl.characterId }?.name
+                                val skinName = GameCatalog.SWORD_SKINS.find { it.id == pl.skinId }?.name
+                                val assetLine = listOfNotNull(charName, skinName).joinToString(" · ")
+                                if (assetLine.isNotBlank()) {
+                                    Text(
+                                        text = "Gear: $assetLine",
+                                        fontFamily = DmSansFontFamily,
+                                        fontSize = 9.sp,
+                                        color = TealAccent.copy(alpha = 0.9f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ArcadeButton(
-                        onClick = onToggleMute,
-                        topColor = CardBgHover,
-                        bottomColor = CardBgBottom,
-                        borderColor = BevelRimHighlight,
-                        tag = "pause_mute_button",
-                        modifier = Modifier.weight(1f).height(48.dp)
-                    ) {
-                        Icon(
-                            if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = null,
-                            tint = if (muted) RoseDanger else GoldPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (muted) "Unmute" else "Mute", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
-                    }
+@Composable
+private fun PauseStatsPillsRow(hud: HudSnapshot) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(WellBg)
+                .border(1.8.dp, GoldTrim.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
+            Text(
+                text = "Kills: ${hud.kills}",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                color = WarmWhite,
+                maxLines = 1
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(WellBg)
+                .border(1.8.dp, BevelRimHighlight.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(Icons.Rounded.Colorize, contentDescription = null, tint = TealAccent, modifier = Modifier.size(14.dp))
+            Text(
+                text = "Swords: ${hud.formattedSwordCount}",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                color = GoldPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
 
-                    ArcadeButton(
-                        onClick = onOpenSettings,
-                        topColor = CardBgHover,
-                        bottomColor = CardBgBottom,
-                        borderColor = BevelRimHighlight,
-                        tag = "pause_settings_button",
-                        modifier = Modifier.weight(1f).height(48.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = TealAccent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text("Settings", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite, maxLines = 1)
-                    }
-                }
+@Composable
+private fun PauseResumeAndAdRow(
+    nextAdCoins: Int,
+    onResume: () -> Unit,
+    onWatchAdCoins: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .height(50.dp)
+                .aspectRatio(327f / 152f)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onResume)
+                .testTag("resume_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = com.example.R.drawable.btn_ui_play),
+                contentDescription = "Resume Play",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-                ArcadeButton(
-                    onClick = onLeave,
-                    topColor = CrimsonTop,
-                    bottomColor = CrimsonBottom,
-                    tag = "leave_arena_button",
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = WarmWhite)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Leave Arena", fontFamily = PoetsenOneFontFamily, fontSize = 15.sp, color = WarmWhite)
+        ArcadeButton(
+            onClick = onWatchAdCoins,
+            topColor = GoldPrimary,
+            bottomColor = GoldAmber,
+            horizontalPadding = 14.dp,
+            tag = "pause_watch_ad_button",
+            modifier = Modifier
+                .height(50.dp)
+                .weight(1f)
+        ) {
+            Icon(
+                Icons.Rounded.PlayCircle,
+                contentDescription = "Watch Ad",
+                tint = GoldDarkText,
+                modifier = Modifier.size(19.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "+$nextAdCoins",
+                fontFamily = AlfaSlabOneFontFamily,
+                fontSize = 14.sp,
+                color = GoldDarkText,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun PauseNameEditorCard(
+    draftName: String,
+    savedMsg: Boolean,
+    onNameChange: (String) -> Unit,
+    onSave: () -> Unit
+) {
+    CartoonCard(
+        bgColor = CardBg,
+        bgColorBottom = CardBgBottom,
+        borderColor = BevelRimHighlight.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    "PLAYER NAME",
+                    fontFamily = PoetsenOneFontFamily,
+                    fontSize = 10.5.sp,
+                    color = TealAccent
+                )
+                if (savedMsg) {
+                    Text(
+                        "Saved!",
+                        fontFamily = PoetsenOneFontFamily,
+                        fontSize = 10.5.sp,
+                        color = EmeraldTop
+                    )
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CartoonWell(
+                    borderColor = GoldTrim.copy(alpha = 0.7f),
+                    modifier = Modifier.weight(1f).height(48.dp)
+                ) {
+                    BasicTextField(
+                        value = draftName,
+                        onValueChange = { onNameChange(it.take(16)) },
+                        singleLine = true,
+                        cursorBrush = SolidColor(GoldPrimary),
+                        textStyle = TextStyle(
+                            fontFamily = OswaldFontFamily,
+                            color = WarmWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        ),
+                        modifier = Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(horizontal = 12.dp)
+                    )
+                }
+                ArcadeButton(
+                    onClick = onSave,
+                    topColor = TealAccent,
+                    bottomColor = TealDeep,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Save", fontFamily = PoetsenOneFontFamily, fontSize = 14.sp, color = WarmWhite)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseMuteSettingsRow(
+    muted: Boolean,
+    onToggleMute: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ArcadeButton(
+            onClick = onToggleMute,
+            topColor = CardBgHover,
+            bottomColor = CardBgBottom,
+            borderColor = BevelRimHighlight,
+            tag = "pause_mute_button",
+            modifier = Modifier.weight(1f).height(48.dp)
+        ) {
+            Icon(
+                if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = null,
+                tint = if (muted) RoseDanger else GoldPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(if (muted) "Unmute" else "Mute", fontFamily = PoetsenOneFontFamily, fontSize = 13.5.sp, color = WarmWhite, maxLines = 1)
+        }
+
+        ArcadeButton(
+            onClick = onOpenSettings,
+            topColor = CardBgHover,
+            bottomColor = CardBgBottom,
+            borderColor = BevelRimHighlight,
+            tag = "pause_settings_button",
+            modifier = Modifier.weight(1f).height(48.dp)
+        ) {
+            Icon(
+                Icons.Rounded.Settings,
+                contentDescription = "Settings",
+                tint = TealAccent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text("Settings", fontFamily = PoetsenOneFontFamily, fontSize = 13.5.sp, color = WarmWhite, maxLines = 1)
         }
     }
 }

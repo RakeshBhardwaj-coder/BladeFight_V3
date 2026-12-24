@@ -16,16 +16,16 @@ import kotlin.math.sin
 object BladePhysics {
     const val STARTING_SWORDS = 5
     const val MAX_VISUAL_SWORDS = 60
-    const val UNIFORM_SWORD_LEN = 56f
+    const val UNIFORM_SWORD_LEN = 76f
 
     // Controlled logarithmic scaling — never fills the mobile screen even at 100,000 swords
     const val BASE_BODY_RADIUS = 22f
     const val BODY_LOG_SCALE = 15f
     const val MAX_BODY_RADIUS = 64f
 
-    const val BASE_RING_RADIUS = 50f
+    const val BASE_RING_RADIUS = 58f
     const val RING_LOG_SCALE = 26f
-    const val MAX_RING_RADIUS = 136f
+    const val MAX_RING_RADIUS = 152f
 
     // Smooth constant ring rotation (rad/sec)
     const val RING_ROTATION_SPEED = 2.15f
@@ -36,18 +36,19 @@ object BladePhysics {
     const val STEER_ACCEL = 9.0f
     const val STOP_FRICTION = 5.5f
 
-    const val BOOST_DRAIN_PER_SEC = 32f
-    const val BOOST_REGEN_PER_SEC = 22f
+    const val BOOST_DRAIN_PER_SEC = 34f
+    const val BOOST_REGEN_PER_SEC = 20f
+    const val BOOST_REARM_THRESHOLD = 35f
 
     const val DASH_SPEED_MULT = 2.15f
     const val DASH_DURATION_SEC = 0.24f
     const val DASH_COOLDOWN_SEC = 1.25f
 
-    // Short gentle magnet extra radius (applied to coins only; swords require direct body touch)
+    // Short gentle magnet extra radius
     const val BASE_MAGNET_EXTRA = 34f
 
     // Universal sword hitbox thickness (same clash rule regardless of player/ring size)
-    const val BLADE_HIT_RADIUS = 14f
+    const val BLADE_HIT_RADIUS = 16f
     const val BASE_CLASH_COOLDOWN_SEC = 0.042f
     const val MIN_CLASH_COOLDOWN_SEC = 0.025f
 

@@ -23,20 +23,25 @@ import kotlin.math.sin
  */
 class ArenaDrawers(
     private val atlas: SpriteAtlasManager,
-    context: Context
+    private val appContext: Context
 ) {
     private val bodyTypeface: Typeface =
-        ResourcesCompat.getFont(context, R.font.geo) ?: Typeface.DEFAULT_BOLD
+        ResourcesCompat.getFont(appContext, R.font.geo) ?: Typeface.DEFAULT_BOLD
     private val countTypeface: Typeface =
-        ResourcesCompat.getFont(context, R.font.kavoon) ?: Typeface.DEFAULT_BOLD
+        ResourcesCompat.getFont(appContext, R.font.kavoon) ?: Typeface.DEFAULT_BOLD
 
-    // Pre-warmed sword sprite array for fast batch rendering without map lookups
-    private val swordBitmaps: Array<Bitmap> = Array(GameCatalog.SWORD_SKINS.size) { idx ->
-        atlas.getSwordBitmap(GameCatalog.SWORD_SKINS[idx].id)
-    }
+    // Lazy sword sprite array populated on demand to keep Frame 1 startup sub-10ms
+    private val swordBitmaps: Array<Bitmap?> = arrayOfNulls(GameCatalog.SWORD_SKINS.size)
     private val skinIdxMap: Map<String, Int> = GameCatalog.SWORD_SKINS
         .mapIndexed { idx, def -> def.id to idx }
         .toMap()
+
+    private fun getSwordBitmapAt(idx: Int): Bitmap {
+        val safeIdx = idx.coerceIn(0, swordBitmaps.lastIndex)
+        return swordBitmaps[safeIdx] ?: atlas.getSwordBitmap(GameCatalog.SWORD_SKINS[safeIdx].id).also {
+            swordBitmaps[safeIdx] = it
+        }
+    }
 
     // Reusable Paints & Geometry (zero allocations per frame)
     private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -86,27 +91,16 @@ class ArenaDrawers(
     private val colorProtect = Color.argb(150, 56, 189, 248)
     private val colorVoid = Color.parseColor("#0B111E")
     private val decorPath = Path()
-    private val marblePaints: Map<String, Paint> = mapOf(
-        "purple_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "purple_marble")
-        },
-        "crimson_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "crimson_marble")
-        },
-        "teal_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "teal_marble")
-        },
-        "blue_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "blue_marble")
-        },
-        "green_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "green_marble")
-        },
-        "slate_marble" to Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BubbleArenaTexture.getMarbleShader(context, "slate_marble")
+    private val marblePaints = HashMap<String, Paint>(6)
+
+    private fun getMarblePaint(pattern: String): Paint {
+        val key = if (pattern.endsWith("_marble")) pattern else "purple_marble"
+        return marblePaints.getOrPut(key) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BubbleArenaTexture.getMarbleShader(appContext, key)
+            }
         }
-    )
-    private val defaultMarblePaint: Paint = marblePaints.getValue("purple_marble")
+    }
 
     fun drawWorld(
         canvas: Canvas,
@@ -149,24 +143,25 @@ class ArenaDrawers(
         // 3. Frustum-culled fighters (fading eliminated fighters under alive fighters)
         val players = sim.players
         val pCount = players.size
+        val localMagnetActive = !sim.isDemo && sim.boostMagnetTimer > 0f
         for (i in 0 until pCount) {
             val p = players[i]
             if (p.alive || p.deathAnimTimer <= 0f) continue
             if (isOutside(p.x, p.y, p.ringRadius + 90f, viewLeft, viewTop, viewRight, viewBottom)) continue
-            drawFighter(canvas, p, localCustomFace, alphaFrac = (p.deathAnimTimer / 0.35f).coerceIn(0f, 1f))
+            drawFighter(canvas, p, localCustomFace, alphaFrac = (p.deathAnimTimer / 0.35f).coerceIn(0f, 1f), magnetActive = false)
         }
         // Alive bots / peers
         for (i in 0 until pCount) {
             val p = players[i]
             if (!p.alive || p.isLocal) continue
             if (isOutside(p.x, p.y, p.ringRadius + 90f, viewLeft, viewTop, viewRight, viewBottom)) continue
-            drawFighter(canvas, p, localCustomFace, alphaFrac = 1f)
+            drawFighter(canvas, p, localCustomFace, alphaFrac = 1f, magnetActive = false)
         }
         // Alive local player drawn on top
         for (i in 0 until pCount) {
             val p = players[i]
             if (!p.alive || !p.isLocal) continue
-            drawFighter(canvas, p, localCustomFace, alphaFrac = 1f)
+            drawFighter(canvas, p, localCustomFace, alphaFrac = 1f, magnetActive = localMagnetActive)
         }
 
         // 4. Frustum-culled soft spark dots
@@ -175,7 +170,106 @@ class ArenaDrawers(
         // 5. Frustum-culled floating labels
         drawLabelsCulled(canvas, sim, viewLeft, viewTop, viewRight, viewBottom)
 
+        // 6. Top pass: moving overhead taunt speech bubbles so swords/bodies never obscure them
+        for (i in 0 until pCount) {
+            val p = players[i]
+            if (!p.alive || p.tauntBubbleTimer <= 0f || p.tauntBubbleText.isBlank()) continue
+            if (isOutside(p.x, p.y, p.ringRadius + 220f, viewLeft, viewTop, viewRight, viewBottom)) continue
+            val nameY = p.y - p.bodyRadius - 15f
+            val bubbleY = nameY - (if (p.isKing) 64f else 42f)
+            val bubbleAccent = when {
+                p.isLocal -> colorGold
+                p.isFriend || p.isRemotePeer -> colorFriendRing
+                else -> Color.rgb(251, 146, 60)
+            }
+            drawTauntSpeechBubble(canvas, p.tauntBubbleText, p.x, bubbleY, bubbleAccent)
+        }
+
         canvas.restore()
+
+        // 7. Screen-space off-screen directional tracker arrows for alive online/synced remote peers
+        drawOffscreenRemotePeerArrows(canvas, sim, width, height, camX, camY, safeZoom)
+    }
+
+    private fun drawOffscreenRemotePeerArrows(
+        canvas: Canvas,
+        sim: LocalSimulation,
+        width: Float,
+        height: Float,
+        camX: Float,
+        camY: Float,
+        zoom: Float
+    ) {
+        val players = sim.players
+        val halfW = width * 0.5f
+        val halfH = height * 0.5f
+        val density = appContext.resources.displayMetrics.density.coerceAtLeast(1f)
+        val marginX = 56f * density
+        val marginTop = 76f * density
+        val marginBottom = 64f * density
+        val maxX = (halfW - marginX).coerceAtLeast(24f)
+        val maxYTop = (halfH - marginTop).coerceAtLeast(24f)
+        val maxYBottom = (halfH - marginBottom).coerceAtLeast(24f)
+        val arrowSize = 11f * density
+        val pillSize = 11f * density
+
+        for (i in 0 until players.size) {
+            val p = players[i]
+            if (!p.alive || !p.isRemotePeer) continue
+            val sx = halfW + (p.x - camX) * zoom
+            val sy = halfH + (p.y - camY) * zoom
+            val inView = sx >= 16f && sx <= width - 16f && sy >= 16f && sy <= height - 16f
+            if (inView) continue
+
+            val dx = sx - halfW
+            val dy = sy - halfH
+            val ang = kotlin.math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+            val ca = cos(ang)
+            val sa = sin(ang)
+            val tX = if (kotlin.math.abs(ca) > 0.001f) maxX / kotlin.math.abs(ca) else Float.MAX_VALUE
+            val maxY = if (sa < 0f) maxYTop else maxYBottom
+            val tY = if (kotlin.math.abs(sa) > 0.001f) maxY / kotlin.math.abs(sa) else Float.MAX_VALUE
+            val t = kotlin.math.min(tX, tY)
+            val px = halfW + ca * t
+            val py = halfH + sa * t
+
+            // Directional triangle arrow tinted with peer's equipped theme color
+            val peerThemeColor = GameCatalog.resolvePlayerColorTheme(p.characterId, p.colorTheme).primaryHex.toInt()
+            val perpX = -sa
+            val perpY = ca
+            val tipX = px + ca * arrowSize
+            val tipY = py + sa * arrowSize
+            val baseX = px - ca * (arrowSize * 0.55f)
+            val baseY = py - sa * (arrowSize * 0.55f)
+            val wing = arrowSize * 0.65f
+            decorPath.reset()
+            decorPath.moveTo(tipX, tipY)
+            decorPath.lineTo(baseX + perpX * wing, baseY + perpY * wing)
+            decorPath.lineTo(baseX - perpX * wing, baseY - perpY * wing)
+            decorPath.close()
+
+            fillPaint.color = colorFriendRing
+            canvas.drawPath(decorPath, fillPaint)
+            strokePaint.color = peerThemeColor
+            strokePaint.strokeWidth = 2.4f * density
+            canvas.drawPath(decorPath, strokePaint)
+
+            val worldDist = kotlin.math.hypot((p.x - camX).toDouble(), (p.y - camY).toDouble()).toFloat()
+            val meters = (worldDist / 25f).toInt().coerceAtLeast(1)
+            val dirText = when {
+                ca > 0.6f && kotlin.math.abs(sa) < 0.5f -> "E"
+                ca < -0.6f && kotlin.math.abs(sa) < 0.5f -> "W"
+                sa > 0.6f && kotlin.math.abs(ca) < 0.5f -> "S"
+                sa < -0.6f && kotlin.math.abs(ca) < 0.5f -> "N"
+                sa < 0f && ca > 0f -> "NE"
+                sa < 0f && ca < 0f -> "NW"
+                sa > 0f && ca > 0f -> "SE"
+                else -> "SW"
+            }
+            val labelX = (px - ca * (arrowSize * 2.5f)).coerceIn(64f * density, width - 64f * density)
+            val labelY = (py - sa * (arrowSize * 2.0f) + (pillSize * 0.35f)).coerceIn(58f * density, height - 34f * density)
+            drawPillLabel(canvas, "${p.name} · ${meters}m $dirText", labelX, labelY, pillSize, colorFriendRing)
+        }
     }
 
     private fun isOutside(
@@ -199,27 +293,15 @@ class ArenaDrawers(
         tileDef: ArenaTileDef,
         propDef: ArenaPropDef
     ) {
-        val floorPaint = marblePaints[tileDef.pattern] ?: defaultMarblePaint
-        // Endless seamless tiled floor covering the full visible camera rectangle
+        val floorPaint = getMarblePaint(tileDef.pattern)
+        // Endless seamless tiled floor covering the full visible camera rectangle (no harsh grid lines)
         canvas.drawRect(viewLeft - 64f, viewTop - 64f, viewRight + 64f, viewBottom + 64f, floorPaint)
-
-        // Subtle infinite spatial grid lines so movement & speed read cleanly everywhere
-        val gStep = 520f
-        val gStartX = kotlin.math.floor(viewLeft / gStep) * gStep
-        val gStartY = kotlin.math.floor(viewTop / gStep) * gStep
-        var gx = gStartX
-        while (gx <= viewRight + gStep) {
-            canvas.drawLine(gx, viewTop - 64f, gx, viewBottom + 64f, gridPaint)
-            gx += gStep
-        }
-        var gy = gStartY
-        while (gy <= viewBottom + gStep) {
-            canvas.drawLine(viewLeft - 64f, gy, viewRight + 64f, gy, gridPaint)
-            gy += gStep
-        }
 
         // Frustum-culled decorative props scattered seamlessly across the infinite world
         if (propDef.kind != "none") {
+            val gStep = 520f
+            val gStartX = kotlin.math.floor(viewLeft / gStep) * gStep
+            val gStartY = kotlin.math.floor(viewTop / gStep) * gStep
             val pColor = propDef.primaryColor.toInt()
             val aColor = propDef.accentColor.toInt()
             var py = gStartY
@@ -312,8 +394,8 @@ class ArenaDrawers(
         coinDef: CoinStyleDef
     ) {
         val pickups = sim.pickups
-        val swordLen = 44f
-        val margin = 52f
+        val swordLen = 64f
+        val margin = 74f
         val cPrimary = coinDef.primaryColor.toInt()
         val cRim = coinDef.rimColor.toInt()
         val cHi = coinDef.highlightColor.toInt()
@@ -325,18 +407,18 @@ class ArenaDrawers(
             if (pk.kind == PooledPickup.KIND_COIN) {
                 drawStyledCoin(canvas, pk.x, pk.y, pk.radius, coinDef.shape, cPrimary, cRim, cHi)
             } else {
-                val bmp = swordBitmaps[pk.skinIdx.coerceIn(0, swordBitmaps.lastIndex)]
+                val bmp = getSwordBitmapAt(pk.skinIdx)
                 val lift = pk.z
                 val liftScale = 1f + (lift * 0.008f).coerceAtMost(0.32f)
                 val scale = (swordLen / bmp.height.toFloat()) * liftScale
                 // Soft ground shadow / halo stays anchored at (pk.x, pk.y) while sword bounces upward
-                val shadowAlpha = (62 - (lift * 0.9f).toInt()).coerceIn(24, 62)
+                val shadowAlpha = (72 - (lift * 0.9f).toInt()).coerceIn(24, 72)
                 fillPaint.color = if (lift > 1f) {
                     Color.argb(shadowAlpha, 11, 17, 30)
                 } else {
-                    Color.argb(55, 255, 212, 38)
+                    Color.argb(68, 255, 212, 38)
                 }
-                canvas.drawCircle(pk.x, pk.y, 17f - (lift * 0.14f).coerceAtMost(6f), fillPaint)
+                canvas.drawCircle(pk.x, pk.y, 22f - (lift * 0.14f).coerceAtMost(7f), fillPaint)
 
                 matrix.reset()
                 matrix.postTranslate(-bmp.width * 0.5f, -bmp.height * 0.5f)
@@ -461,7 +543,8 @@ class ArenaDrawers(
         canvas: Canvas,
         p: SimPlayer,
         localCustomFace: CustomFaceConfig,
-        alphaFrac: Float
+        alphaFrac: Float,
+        magnetActive: Boolean = false
     ) {
         val isGhost = p.alive && p.spawnProtectTimer > 0f
         val ghostPulse = if (isGhost) {
@@ -475,6 +558,23 @@ class ArenaDrawers(
         val scaleAnim = if (p.alive) 1f else (0.35f + 0.65f * alphaFrac)
         val bodyR = p.bodyRadius * scaleAnim
         val ringR = p.ringRadius * scaleAnim
+
+        // 0. Animated Drift skid trails & Nitro afterburner flames behind fighter
+        if (p.alive) {
+            if (p.driftIntensity > 0.16f) {
+                drawDriftAnimation(canvas, p, bodyR)
+            }
+            if (p.boosting || p.dashTimer > 0f) {
+                drawNitroAnimation(canvas, p, bodyR)
+            }
+            if (magnetActive) {
+                val pulse = (sin(p.orbitPhase.toDouble() * 3.5) * 0.5 + 0.5).toFloat()
+                val magR = ringR + 20f + pulse * 14f
+                strokePaint.color = Color.argb((75 + pulse * 70).toInt(), 251, 113, 133)
+                strokePaint.strokeWidth = 3.2f
+                canvas.drawCircle(p.x, p.y, magR, strokePaint)
+            }
+        }
 
         // 1. Subtle ring guide circle when fighter has swords
         val visCount = p.visualSwordCount
@@ -491,7 +591,7 @@ class ArenaDrawers(
 
             // 2. Single circular ring of uniform-size swords (capped at 60 visuals)
             val skinIdx = skinIdxMap[p.skinId] ?: 0
-            val bmp = swordBitmaps[skinIdx]
+            val bmp = getSwordBitmapAt(skinIdx)
             val swordScale = (BladePhysics.UNIFORM_SWORD_LEN / bmp.height.toFloat()) * scaleAnim
             val twoPi = (PI * 2.0).toFloat()
             val angleStep = twoPi / visCount.toFloat()
@@ -569,8 +669,9 @@ class ArenaDrawers(
         canvas.drawCircle(p.x, p.y, bodyR + 3.2f, fillPaint)
 
         val faceBmp = when {
-            p.isLocal -> atlas.getCustomFaceBitmap(localCustomFace, 256)
-            p.botFaceIndex >= 0 -> atlas.getBotFaceBitmap(p.botFaceIndex)
+            p.isLocal -> atlas.getCustomFaceOrFallback(localCustomFace, 256)
+            p.customFace != null -> atlas.getCustomFaceOrFallback(p.customFace!!, 192)
+            p.botFaceIndex >= 0 -> atlas.getBotFaceOrFallback(p.botFaceIndex)
             else -> atlas.getDefaultSmileyBitmap()
         }
         val drawR = bodyR * 1.15f
@@ -587,15 +688,22 @@ class ArenaDrawers(
             canvas.drawCircle(p.x, p.y, bodyR, fillPaint)
         }
 
-        // Subtle role border on center avatar
+        // Subtle role border on center avatar (+ equipped theme accent ring for remote peers)
+        if (p.isRemotePeer && !isGhost) {
+            val themeAccent = GameCatalog.resolvePlayerColorTheme(p.characterId, p.colorTheme).primaryHex.toInt()
+            strokePaint.color = themeAccent
+            strokePaint.alpha = alphaInt
+            strokePaint.strokeWidth = 4.2f
+            canvas.drawCircle(p.x, p.y, bodyR + 4.5f, strokePaint)
+        }
         strokePaint.color = when {
             isGhost -> Color.rgb(94, 234, 212)
             p.isLocal -> colorLocalRing
             p.isFriend || p.isRemotePeer -> colorFriendRing
             else -> colorEnemyRing
         }
-        strokePaint.alpha = if (p.isLocal || isGhost) alphaInt else (alphaInt * 0.7f).toInt()
-        strokePaint.strokeWidth = if (p.isLocal) 3.0f else 2.0f
+        strokePaint.alpha = if (p.isLocal || isGhost || p.isRemotePeer) alphaInt else (alphaInt * 0.7f).toInt()
+        strokePaint.strokeWidth = if (p.isLocal || p.isRemotePeer) 3.0f else 2.0f
         canvas.drawCircle(p.x, p.y, bodyR + 1.5f, strokePaint)
         strokePaint.alpha = 255
 
@@ -625,7 +733,7 @@ class ArenaDrawers(
             canvas.drawPath(decorPath, strokePaint)
         }
 
-        // 5. Name pill above avatar + subtle Crown icon for the leader + Shield status badge + moving speech-bubble taunt
+        // 5. Name pill above avatar + subtle Crown icon for the leader + Shield status badge
         val nameColor = when {
             p.isLocal -> colorGold
             p.isFriend || p.isRemotePeer -> colorFriendRing
@@ -636,19 +744,21 @@ class ArenaDrawers(
         if (p.isKing) {
             drawKingCrown(canvas, p.x, nameY - 28f)
         }
-        if (p.tauntBubbleTimer > 0f && p.tauntBubbleText.isNotBlank()) {
-            val bubbleY = nameY - (if (p.isKing) 58f else 36f)
-            val bubbleAccent = when {
-                p.isLocal -> colorGold
-                p.isFriend || p.isRemotePeer -> colorFriendRing
-                else -> Color.rgb(251, 146, 60)
-            }
-            drawTauntSpeechBubble(canvas, p.tauntBubbleText, p.x, bubbleY, bubbleAccent)
-        }
 
-        // 6. Exact numerical sword count badge below avatar + shield badge when protected
+        // 6. Exact numerical sword count badge below avatar + HP bar for online peers + shield badge
         val countColor = if (p.swordCount == 0) Color.parseColor("#FB7185") else colorGold
         drawPillLabel(canvas, p.cachedCountText, p.x, p.y + bodyR + 20f, 14f, countColor)
+        if (p.isRemotePeer && p.maxHp > 0 && p.hp < p.maxHp) {
+            val barW = bodyR * 1.9f
+            val barH = 7f
+            val barLeft = p.x - barW * 0.5f
+            val barTop = p.y + bodyR + 28f
+            val hpFrac = (p.hp.toFloat() / p.maxHp.toFloat()).coerceIn(0f, 1f)
+            fillPaint.color = Color.argb(210, 11, 17, 30)
+            canvas.drawRoundRect(barLeft - 1.5f, barTop - 1.5f, barLeft + barW + 1.5f, barTop + barH + 1.5f, 4f, 4f, fillPaint)
+            fillPaint.color = if (hpFrac > 0.4f) colorFriendRing else Color.parseColor("#FB7185")
+            canvas.drawRoundRect(barLeft, barTop, barLeft + barW * hpFrac, barTop + barH, 3f, 3f, fillPaint)
+        }
         if (isGhost) {
             val shieldTagColor = if (p.isLocal) Color.rgb(94, 234, 212) else Color.rgb(251, 191, 36)
             val shieldLabel = if (p.isLocal) {
@@ -661,6 +771,108 @@ class ArenaDrawers(
         }
     }
 
+    private fun drawDriftAnimation(canvas: Canvas, p: SimPlayer, bodyR: Float) {
+        val intensity = p.driftIntensity.coerceIn(0f, 1f)
+        val backAng = p.aimAngle + PI.toFloat()
+        val bx = cos(backAng)
+        val by = sin(backAng)
+        val perpX = -by * p.driftSign
+        val perpY = bx * p.driftSign
+        val trailLen = bodyR * (1.25f + intensity * 1.4f)
+        val curveOffset = bodyR * 0.45f * p.driftSign
+
+        // Twin curved skid ribbons sweeping behind the drifting fighter
+        for (track in -1..1 step 2) {
+            val lat = bodyR * 0.56f * track.toFloat()
+            val sx = p.x + bx * (bodyR * 0.72f) + perpX * lat
+            val sy = p.y + by * (bodyR * 0.72f) + perpY * lat
+            val cx = p.x + bx * (bodyR * 0.72f + trailLen * 0.52f) + perpX * (lat + curveOffset * 0.4f)
+            val cy = p.y + by * (bodyR * 0.72f + trailLen * 0.52f) + perpY * (lat + curveOffset * 0.4f)
+            val ex = p.x + bx * (bodyR * 0.72f + trailLen) + perpX * (lat + curveOffset)
+            val ey = p.y + by * (bodyR * 0.72f + trailLen) + perpY * (lat + curveOffset)
+
+            decorPath.reset()
+            decorPath.moveTo(sx, sy)
+            decorPath.quadTo(cx, cy, ex, ey)
+            strokePaint.color = Color.argb((115f * intensity).toInt().coerceIn(0, 200), 148, 226, 255)
+            strokePaint.strokeWidth = 5.5f * intensity + 2f
+            canvas.drawPath(decorPath, strokePaint)
+        }
+
+        // Swirling drift dust / spark puffs on outer cornering edge
+        val puffPhase = (p.orbitPhase * 4f) % (PI.toFloat() * 2f)
+        for (k in 0 until 3) {
+            val t = (k + 1) / 3.4f
+            val dist = bodyR * 0.85f + trailLen * t
+            val jitter = sin((puffPhase + k * 2.1f).toDouble()).toFloat() * 7f
+            val px = p.x + bx * dist + perpX * (bodyR * 0.5f + curveOffset * t + jitter)
+            val py = p.y + by * dist + perpY * (bodyR * 0.5f + curveOffset * t + jitter)
+            val pr = (7.5f - k * 1.4f) * (0.65f + intensity * 0.55f)
+            fillPaint.color = Color.argb((130f * intensity * (1f - t * 0.6f)).toInt().coerceIn(0, 180), 226, 232, 240)
+            canvas.drawCircle(px, py, pr, fillPaint)
+            if (k == 0) {
+                fillPaint.color = Color.argb((175f * intensity).toInt().coerceIn(0, 220), 255, 212, 38)
+                canvas.drawCircle(px, py, pr * 0.48f, fillPaint)
+            }
+        }
+    }
+
+    private fun drawNitroAnimation(canvas: Canvas, p: SimPlayer, bodyR: Float) {
+        val isDash = p.dashTimer > 0f
+        val pulse = (sin(p.nitroPulse.toDouble()) * 0.5 + 0.5).toFloat()
+        val backAng = p.aimAngle + PI.toFloat()
+        val bx = cos(backAng)
+        val by = sin(backAng)
+        val perpX = -by
+        val perpY = bx
+
+        val jetLen = bodyR * (if (isDash) 2.35f else 1.55f) * (0.85f + pulse * 0.35f)
+        val jetHalfW = bodyR * (if (isDash) 0.56f else 0.44f)
+        val nozzleX = p.x + bx * (bodyR * 0.78f)
+        val nozzleY = p.y + by * (bodyR * 0.78f)
+
+        // Glowing boost ring aura
+        fillPaint.color = if (isDash) Color.argb(64, 56, 189, 248) else Color.argb(54, 251, 146, 60)
+        canvas.drawCircle(p.x, p.y, bodyR + 12f + pulse * 5f, fillPaint)
+
+        // Outer flame cone (amber-orange boost or electric cyan dash)
+        decorPath.reset()
+        decorPath.moveTo(nozzleX + perpX * jetHalfW, nozzleY + perpY * jetHalfW)
+        decorPath.lineTo(nozzleX + bx * jetLen, nozzleY + by * jetLen)
+        decorPath.lineTo(nozzleX - perpX * jetHalfW, nozzleY - perpY * jetHalfW)
+        decorPath.close()
+        fillPaint.color = if (isDash) Color.argb(215, 34, 211, 238) else Color.argb(220, 249, 115, 22)
+        canvas.drawPath(decorPath, fillPaint)
+
+        // Inner superheated core cone
+        val coreLen = jetLen * 0.64f
+        val coreHalfW = jetHalfW * 0.52f
+        decorPath.reset()
+        decorPath.moveTo(nozzleX + perpX * coreHalfW, nozzleY + perpY * coreHalfW)
+        decorPath.lineTo(nozzleX + bx * coreLen, nozzleY + by * coreLen)
+        decorPath.lineTo(nozzleX - perpX * coreHalfW, nozzleY - perpY * coreHalfW)
+        decorPath.close()
+        fillPaint.color = if (isDash) Color.argb(245, 224, 242, 254) else Color.argb(245, 254, 240, 138)
+        canvas.drawPath(decorPath, fillPaint)
+
+        // Side aerodynamic speed streaks
+        for (side in -1..1 step 2) {
+            val lat = bodyR * 0.92f * side.toFloat()
+            val streakShift = ((p.nitroPulse + (if (side > 0) 0f else 1.7f)) % 3.14f) / 3.14f
+            val startDist = bodyR * 0.35f + streakShift * 14f
+            val endDist = startDist + bodyR * (if (isDash) 1.45f else 1.0f)
+            strokePaint.color = if (isDash) Color.argb(190, 125, 211, 252) else Color.argb(175, 253, 224, 71)
+            strokePaint.strokeWidth = 3.2f
+            canvas.drawLine(
+                p.x + bx * startDist + perpX * lat,
+                p.y + by * startDist + perpY * lat,
+                p.x + bx * endDist + perpX * lat,
+                p.y + by * endDist + perpY * lat,
+                strokePaint
+            )
+        }
+    }
+
     private fun drawTauntSpeechBubble(
         canvas: Canvas,
         text: String,
@@ -669,28 +881,28 @@ class ArenaDrawers(
         borderColor: Int
     ) {
         textPaint.typeface = bodyTypeface
-        textPaint.textSize = 18.5f
+        textPaint.textSize = 22f
         textPaint.getTextBounds(text, 0, text.length, textBounds)
-        val halfW = textBounds.width() * 0.5f + 15f
+        val halfW = textBounds.width() * 0.5f + 18f
         val left = x - halfW
         val right = x + halfW
-        val top = y + textBounds.top - 9f
-        val bottom = y + textBounds.bottom + 8f
+        val top = y + textBounds.top - 10f
+        val bottom = y + textBounds.bottom + 10f
 
-        fillPaint.color = Color.argb(236, 15, 23, 42)
-        canvas.drawRoundRect(left, top, right, bottom, 14f, 14f, fillPaint)
+        fillPaint.color = Color.argb(246, 10, 16, 30)
+        canvas.drawRoundRect(left, top, right, bottom, 15f, 15f, fillPaint)
 
         // Small speech pointer pointing down to speaker's head/nameplate
         decorPath.reset()
-        decorPath.moveTo(x - 7f, bottom - 1f)
-        decorPath.lineTo(x, bottom + 9f)
-        decorPath.lineTo(x + 7f, bottom - 1f)
+        decorPath.moveTo(x - 8f, bottom - 1f)
+        decorPath.lineTo(x, bottom + 10f)
+        decorPath.lineTo(x + 8f, bottom - 1f)
         decorPath.close()
         canvas.drawPath(decorPath, fillPaint)
 
         strokePaint.color = borderColor
-        strokePaint.strokeWidth = 2.4f
-        canvas.drawRoundRect(left, top, right, bottom, 14f, 14f, strokePaint)
+        strokePaint.strokeWidth = 3.0f
+        canvas.drawRoundRect(left, top, right, bottom, 15f, 15f, strokePaint)
 
         textPaint.color = colorNameWhite
         textPaint.alpha = 255

@@ -189,12 +189,21 @@ fun ShopModal(
                                         .border(2.dp, statTint, RoundedCornerShape(12.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = statIcon,
-                                        contentDescription = upg.name,
-                                        tint = statTint,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                                    if (upg.id == "magnet") {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_magnet),
+                                            contentDescription = upg.name,
+                                            tint = statTint,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = statIcon,
+                                            contentDescription = upg.name,
+                                            tint = statTint,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
 
                                 Column(
@@ -343,7 +352,7 @@ private fun powerBoostVisuals(upgradeId: String): Pair<ImageVector, Color> = whe
     "boots" -> Icons.Rounded.DirectionsRun to SkyTop
     "shield" -> Icons.Rounded.Shield to TealAccent
     "tempo" -> Icons.Rounded.Timer to GoldPrimary
-    "magnet" -> Icons.Rounded.Attractions to EmeraldTop
+    "magnet" -> Icons.Rounded.Bolt to EmeraldTop
     "blades" -> Icons.Rounded.Hardware to VioletAccent
     "forge" -> Icons.Rounded.LocalFireDepartment to ArcadeOrangeTop
     else -> Icons.Rounded.Bolt to VioletAccent
@@ -353,7 +362,7 @@ private fun powerBoostDesc(upgradeId: String): String = when (upgradeId) {
     "boots" -> "Faster movement speed"
     "shield" -> "Longer shield protection"
     "tempo" -> "Longer boosts & fast dash"
-    "magnet" -> "Stronger coin magnet pull"
+    "magnet" -> "Stronger coin & sword magnet"
     "blades" -> "Extra blades on spawn"
     "forge" -> "Faster spinning blade ring"
     else -> "Arena power boost"

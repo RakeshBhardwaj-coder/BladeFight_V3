@@ -41,7 +41,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +55,8 @@ import com.example.model.PlayerProfile
 import com.example.model.ProgressionSystem
 import com.example.ui.components.tutorialTarget
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ProfileAccountModal(
@@ -57,15 +64,23 @@ fun ProfileAccountModal(
     atlas: SpriteAtlasManager,
     authLoading: Boolean = false,
     authError: String? = null,
-    onGoogleSignIn: () -> Unit,
+    authNotice: String? = null,
+    onEmailSignIn: (String, String) -> Unit = { _, _ -> },
+    onEmailSignUp: (String, String, String) -> Unit = { _, _, _ -> },
+    onForgotPassword: (String) -> Unit = {},
     onSaveName: (String) -> Unit,
     onLogout: () -> Unit,
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val levelState = remember(profile.xp) { ProgressionSystem.computeLevelState(profile.xp) }
-    val faceBmp = remember(profile.customFace) {
-        atlas.getCustomFaceBitmap(profile.customFace, 180).asImageBitmap()
+    val faceBmp by produceState(
+        initialValue = atlas.getDefaultSmileyBitmap().asImageBitmap(),
+        key1 = profile.customFace
+    ) {
+        value = withContext(Dispatchers.Default) {
+            atlas.getCustomFaceBitmap(profile.customFace, 180).asImageBitmap()
+        }
     }
     var nameDraft by remember(profile.username) { mutableStateOf(profile.username) }
     var isInputFocused by remember { mutableStateOf(false) }
@@ -146,8 +161,13 @@ fun ProfileAccountModal(
                             fontSize = if (isWide) 21.sp else 18.sp,
                             color = GoldPrimary
                         )
+                        val headerSub = if (profile.isLoggedIn) {
+                            strings.emailSignedInSub
+                        } else {
+                            strings.accountSecuredSub
+                        }
                         Text(
-                            text = if (profile.isLoggedIn) strings.googleSignedInSub else strings.guestSub,
+                            text = headerSub,
                             fontFamily = PoetsenOneFontFamily,
                             fontSize = 11.5.sp,
                             color = MutedSlate,
@@ -202,8 +222,11 @@ fun ProfileAccountModal(
                             accentColor = accentColor,
                             authLoading = authLoading,
                             authError = authError,
+                            authNotice = authNotice,
                             canSaveName = canSaveName,
-                            onGoogleSignIn = onGoogleSignIn,
+                            onEmailSignIn = onEmailSignIn,
+                            onEmailSignUp = onEmailSignUp,
+                            onForgotPassword = onForgotPassword,
                             onSaveName = submitName,
                             onLogout = onLogout,
                             modifier = Modifier.weight(1f)
@@ -231,8 +254,11 @@ fun ProfileAccountModal(
                         accentColor = accentColor,
                         authLoading = authLoading,
                         authError = authError,
+                        authNotice = authNotice,
                         canSaveName = canSaveName,
-                        onGoogleSignIn = onGoogleSignIn,
+                        onEmailSignIn = onEmailSignIn,
+                        onEmailSignUp = onEmailSignUp,
+                        onForgotPassword = onForgotPassword,
                         onSaveName = submitName,
                         onLogout = onLogout,
                         modifier = Modifier.fillMaxWidth()
@@ -241,6 +267,10 @@ fun ProfileAccountModal(
             }
         }
     }
+}
+
+private fun effectiveDisplayName(draft: String, fallback: String): String {
+    return draft.trim().ifBlank { fallback }
 }
 
 @Composable
@@ -324,8 +354,13 @@ private fun AccountIdentityPanel(
                         .clip(CircleShape)
                         .background(accentColor)
                 )
+                val badgeText = if (profile.isLoggedIn) {
+                    strings.emailAccountBadge
+                } else {
+                    strings.guestModeBadge
+                }
                 Text(
-                    text = if (profile.isLoggedIn) strings.googleAccountBadge else strings.guestModeBadge,
+                    text = badgeText,
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Black,
                     fontSize = 10.sp,
@@ -481,19 +516,27 @@ private fun AccountAuthForm(
     accentColor: Color,
     authLoading: Boolean,
     authError: String?,
+    authNotice: String?,
     canSaveName: Boolean,
-    onGoogleSignIn: () -> Unit,
+    onEmailSignIn: (String, String) -> Unit,
+    onEmailSignUp: (String, String, String) -> Unit,
+    onForgotPassword: (String) -> Unit,
     onSaveName: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val clickSfx = LocalClickSound.current
+    val focusManager = LocalFocusManager.current
     val fieldBorderColor by animateColorAsState(
         targetValue = if (isInputFocused) GoldTrim else ComicInk,
         animationSpec = tween(200),
         label = "name_field_border"
     )
+    var createMode by remember { mutableStateOf(false) }
+    var emailInput by remember { mutableStateOf(profile.email) }
+    var passwordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier,
@@ -609,7 +652,7 @@ private fun AccountAuthForm(
             }
         }
 
-        // Inline Google Sign-In Error Banner
+        // Inline Auth Error Banner
         if (!authError.isNullOrBlank()) {
             Row(
                 modifier = Modifier
@@ -632,29 +675,267 @@ private fun AccountAuthForm(
                     fontFamily = DmSansFontFamily,
                     fontSize = 11.5.sp,
                     color = WarmWhite,
-                    maxLines = 2,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Inline Auth Success Notice Banner
+        if (!authNotice.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(EmeraldBottom.copy(alpha = 0.25f))
+                    .border(1.5.dp, EmeraldTop.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MarkEmailRead,
+                    contentDescription = null,
+                    tint = EmeraldTop,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = authNotice,
+                    fontFamily = DmSansFontFamily,
+                    fontSize = 11.5.sp,
+                    color = WarmWhite,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         if (!profile.isLoggedIn) {
-            // Primary Google Sign-In Button
+            // Mode Switch: Sign In vs Create Account
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(WellBg)
+                    .border(1.8.dp, ComicInk, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(false to strings.signInTab, true to strings.createAccountTab).forEach { (isCreate, label) ->
+                    val selected = createMode == isCreate
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) Brush.verticalGradient(listOf(TealAccent, TealDeep))
+                                else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                            )
+                            .clickable(enabled = !authLoading) {
+                                clickSfx()
+                                createMode = isCreate
+                            }
+                            .testTag(if (isCreate) "auth_mode_signup_tab" else "auth_mode_signin_tab"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 12.5.sp,
+                            color = if (selected) TealDarkText else MutedSlate,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Email Field
+            CartoonWell(
+                shape = RoundedCornerShape(13.dp),
+                borderColor = ComicInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Email,
+                        contentDescription = strings.emailAddress,
+                        tint = TealAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (emailInput.isEmpty()) {
+                            Text(
+                                text = strings.emailAddress,
+                                fontFamily = DmSansFontFamily,
+                                fontSize = 13.sp,
+                                color = SubtleSlate,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = emailInput,
+                            onValueChange = { emailInput = it.take(80) },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = DmSansFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = WarmWhite
+                            ),
+                            cursorBrush = SolidColor(TealAccent),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_email_input")
+                        )
+                    }
+                }
+            }
+
+            // Password Field
+            CartoonWell(
+                shape = RoundedCornerShape(13.dp),
+                borderColor = ComicInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 10.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = strings.passwordLabel,
+                        tint = GoldPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (passwordInput.isEmpty()) {
+                            Text(
+                                text = strings.passwordLabel,
+                                fontFamily = DmSansFontFamily,
+                                fontSize = 13.sp,
+                                color = SubtleSlate,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it.take(64) },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            textStyle = TextStyle(
+                                fontFamily = DmSansFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = WarmWhite
+                            ),
+                            cursorBrush = SolidColor(GoldPrimary),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    if (!authLoading) {
+                                        if (createMode) onEmailSignUp(emailInput, passwordInput, effectiveDisplayName(nameDraft, profile.username))
+                                        else onEmailSignIn(emailInput, passwordInput)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_password_input")
+                        )
+                    }
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = MutedSlate,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!createMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !authLoading) {
+                                clickSfx()
+                                focusManager.clearFocus()
+                                onForgotPassword(emailInput)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("profile_forgot_password_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.forgotPassword,
+                            fontFamily = DmSansFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = TealAccent,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    }
+                }
+            }
+
+            // Primary Email Auth Action Button
             ArcadeButton(
-                onClick = onGoogleSignIn,
+                onClick = {
+                    focusManager.clearFocus()
+                    if (createMode) {
+                        onEmailSignUp(emailInput, passwordInput, effectiveDisplayName(nameDraft, profile.username))
+                    } else {
+                        onEmailSignIn(emailInput, passwordInput)
+                    }
+                },
                 enabled = !authLoading,
-                topColor = Color(0xFFFFFFFF),
-                bottomColor = Color(0xFFE2E8F0),
+                topColor = EmeraldTop,
+                bottomColor = EmeraldBottom,
                 borderColor = GoldTrim,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(48.dp)
                     .tutorialTarget("profile_login_button")
-                    .testTag("profile_login_button")
+                    .testTag("profile_email_submit_button")
             ) {
                 if (authLoading) {
                     CircularProgressIndicator(
-                        color = ComicInk,
+                        color = EmeraldDarkText,
                         strokeWidth = 2.5.dp,
                         modifier = Modifier.size(18.dp)
                     )
@@ -663,31 +944,22 @@ private fun AccountAuthForm(
                         text = strings.signingIn,
                         fontFamily = PoetsenOneFontFamily,
                         fontSize = 14.sp,
-                        color = ComicInk,
+                        color = EmeraldDarkText,
                         maxLines = 1
                     )
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF4285F4)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "G",
-                            fontFamily = PoetsenOneFontFamily,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 13.sp,
-                            color = Color.White
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = if (createMode) Icons.Rounded.PersonAdd else Icons.Rounded.Login,
+                        contentDescription = null,
+                        tint = EmeraldDarkText,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        text = strings.signInWithGoogle,
+                        text = if (createMode) strings.createAccountAction else strings.signInWithEmail,
                         fontFamily = PoetsenOneFontFamily,
                         fontSize = 14.sp,
-                        color = Color(0xFF0F172A),
+                        color = EmeraldDarkText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -715,7 +987,7 @@ private fun AccountAuthForm(
                 }
             }
         } else {
-            // Verified Google Signed-In Banner
+            // Verified Signed-In Banner
             ArcadeButton(
                 onClick = onSaveName,
                 enabled = canSaveName && !authLoading,

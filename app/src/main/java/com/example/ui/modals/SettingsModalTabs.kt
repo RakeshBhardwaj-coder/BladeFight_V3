@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.example.R
 import com.example.engine.SpriteAtlasManager
 import com.example.model.*
 import com.example.ui.theme.*
@@ -597,8 +599,17 @@ internal fun ArenaSetupTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Brush.verticalGradient(listOf(CardOwnedTop, CardBgBottom)))
+                            .border(1.5.dp, GoldTrim, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(painter = painterResource(id = R.drawable.ic_magnet), contentDescription = null, tint = TealAccent, modifier = Modifier.size(14.dp))
+                    }
                     listOf(
-                        Icons.Rounded.Attractions,
                         Icons.Rounded.Bolt,
                         Icons.Rounded.ZoomOutMap
                     ).forEach { ic ->

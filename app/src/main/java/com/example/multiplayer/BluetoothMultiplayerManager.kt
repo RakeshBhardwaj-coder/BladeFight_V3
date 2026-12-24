@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.example.model.CustomFaceConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +57,9 @@ data class BluetoothUiState(
 )
 
 sealed class BtGamePacket {
+    data class Hello(
+        val playerName: String
+    ) : BtGamePacket()
     data class StartMatch(
         val mapId: String,
         val coopAllies: Boolean,
@@ -76,7 +80,11 @@ sealed class BtGamePacket {
         val dashing: Boolean,
         val parrying: Boolean,
         val skinId: String,
-        val name: String
+        val name: String,
+        val characterId: String = "frost_warden",
+        val colorTheme: String = "",
+        val deathMessage: String = "Good fight!",
+        val customFace: CustomFaceConfig? = null
     ) : BtGamePacket()
 }
 
@@ -197,11 +205,21 @@ class BluetoothMultiplayerManager(private val context: Context) {
     }
 
     fun setCoopAllies(coop: Boolean) {
-        _state.value = _state.value.copy(coopAllies = coop)
+        _state.value = _state.value.copy(
+            coopAllies = coop
+        )
     }
 
     fun setFriendsOnly(friendsOnly: Boolean) {
         _state.value = _state.value.copy(friendsOnly = friendsOnly)
+    }
+
+    fun sendHello(playerName: String) {
+        if (_state.value.connectionState != BtConnectionState.CONNECTED) return
+        val safeName = playerName.replace("|", "").trim().take(20)
+        if (safeName.isNotBlank()) {
+            sendLine("HELLO|$safeName")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -322,7 +340,34 @@ class BluetoothMultiplayerManager(private val context: Context) {
                 val reader = BufferedReader(InputStreamReader(socket.inputStream))
                 while (isActive) {
                     val line = reader.readLine() ?: break
-                    parsePacket(line)?.let { _incomingPackets.tryEmit(it) }
+                    parsePacket(line)?.let { pkt ->
+                        when (pkt) {
+                            is BtGamePacket.Hello -> {
+                                val clean = pkt.playerName.trim()
+                                if (clean.isNotBlank()) {
+                                    _state.value = _state.value.copy(
+                                        connectedPeerName = clean,
+                                        statusMessage = "Connected to $clean!"
+                                    )
+                                }
+                            }
+                            is BtGamePacket.StartMatch -> {
+                                val cleanHost = pkt.hostName.trim()
+                                _state.value = _state.value.copy(
+                                    coopAllies = pkt.coopAllies,
+                                    friendsOnly = pkt.friendsOnly,
+                                    connectedPeerName = cleanHost.ifBlank { _state.value.connectedPeerName }
+                                )
+                            }
+                            is BtGamePacket.PlayerState -> {
+                                val cleanPeer = pkt.name.trim()
+                                if (cleanPeer.isNotBlank() && _state.value.connectedPeerName != cleanPeer) {
+                                    _state.value = _state.value.copy(connectedPeerName = cleanPeer)
+                                }
+                            }
+                        }
+                        _incomingPackets.tryEmit(pkt)
+                    }
                 }
             } catch (_: Throwable) {
             } finally {
@@ -340,7 +385,9 @@ class BluetoothMultiplayerManager(private val context: Context) {
 
     fun sendPlayerState(pkt: BtGamePacket.PlayerState) {
         if (_state.value.connectionState != BtConnectionState.CONNECTED) return
-        val safeName = pkt.name.replace("|", "").take(16)
+        val safeName = pkt.name.replace("|", "").take(20)
+        val safeTaunt = pkt.deathMessage.replace("|", "").take(60)
+        val cf = pkt.customFace
         val line = buildString {
             append("STATE|")
             append(String.format(java.util.Locale.US, "%.1f|", pkt.x))
@@ -355,8 +402,18 @@ class BluetoothMultiplayerManager(private val context: Context) {
             append("${if (pkt.boosting) 1 else 0}|")
             append("${if (pkt.dashing) 1 else 0}|")
             append("${if (pkt.parrying) 1 else 0}|")
-            append("${pkt.skinId}|")
-            append(safeName)
+            append("${pkt.skinId.replace("|", "")}|")
+            append("$safeName|")
+            append("${pkt.characterId.replace("|", "")}|")
+            append("${pkt.colorTheme.replace("|", "")}|")
+            append("$safeTaunt|")
+            if (cf != null && cf.enabled) {
+                append("1|${cf.faceIndex}|${cf.eyeIndex}|${cf.mouthIndex}|")
+                append(String.format(java.util.Locale.US, "%.2f|%.2f|%.2f|%.2f|", cf.eyeScale, cf.eyeY, cf.mouthScale, cf.mouthY))
+                append(cf.faceTint.replace("|", ""))
+            } else {
+                append("0|0|11|0|1.00|0.00|1.00|0.00|none")
+            }
         }
         sendLine(line)
     }
@@ -379,28 +436,51 @@ class BluetoothMultiplayerManager(private val context: Context) {
         return try {
             val parts = line.split("|")
             when (parts.firstOrNull()) {
+                "HELLO" -> BtGamePacket.Hello(
+                    playerName = parts.getOrNull(1)?.ifBlank { null } ?: "Friend"
+                )
                 "START" -> BtGamePacket.StartMatch(
                     mapId = parts.getOrNull(1) ?: "deep_moss",
                     coopAllies = (parts.getOrNull(2) == "1"),
                     hostName = parts.getOrNull(3) ?: "Host",
                     friendsOnly = (parts.getOrNull(4) == "1")
                 )
-                "STATE" -> BtGamePacket.PlayerState(
-                    x = parts[1].toFloat(),
-                    y = parts[2].toFloat(),
-                    vx = parts[3].toFloat(),
-                    vy = parts[4].toFloat(),
-                    aimAngle = parts[5].toFloat(),
-                    swordCount = parts[6].toInt(),
-                    score = parts[7].toInt(),
-                    kills = parts[8].toInt(),
-                    alive = parts[9] == "1",
-                    boosting = parts[10] == "1",
-                    dashing = parts[11] == "1",
-                    parrying = parts[12] == "1",
-                    skinId = parts.getOrNull(13) ?: "molten_edge",
-                    name = parts.getOrNull(14) ?: "Friend"
-                )
+                "STATE" -> {
+                    val cfEnabled = parts.getOrNull(18) == "1"
+                    val parsedFace = if (cfEnabled) {
+                        CustomFaceConfig(
+                            enabled = true,
+                            faceIndex = parts.getOrNull(19)?.toIntOrNull() ?: 0,
+                            eyeIndex = parts.getOrNull(20)?.toIntOrNull() ?: 11,
+                            mouthIndex = parts.getOrNull(21)?.toIntOrNull() ?: 0,
+                            eyeScale = parts.getOrNull(22)?.toFloatOrNull() ?: 1f,
+                            eyeY = parts.getOrNull(23)?.toFloatOrNull() ?: 0f,
+                            mouthScale = parts.getOrNull(24)?.toFloatOrNull() ?: 1f,
+                            mouthY = parts.getOrNull(25)?.toFloatOrNull() ?: 0f,
+                            faceTint = parts.getOrNull(26)?.ifBlank { null } ?: "none"
+                        )
+                    } else null
+                    BtGamePacket.PlayerState(
+                        x = parts[1].toFloat(),
+                        y = parts[2].toFloat(),
+                        vx = parts[3].toFloat(),
+                        vy = parts[4].toFloat(),
+                        aimAngle = parts[5].toFloat(),
+                        swordCount = parts[6].toInt(),
+                        score = parts[7].toInt(),
+                        kills = parts[8].toInt(),
+                        alive = parts[9] == "1",
+                        boosting = parts[10] == "1",
+                        dashing = parts[11] == "1",
+                        parrying = parts[12] == "1",
+                        skinId = parts.getOrNull(13) ?: "molten_edge",
+                        name = parts.getOrNull(14) ?: "Friend",
+                        characterId = parts.getOrNull(15)?.ifBlank { null } ?: "frost_warden",
+                        colorTheme = parts.getOrNull(16) ?: "",
+                        deathMessage = parts.getOrNull(17)?.ifBlank { null } ?: "Good fight!",
+                        customFace = parsedFace
+                    )
+                }
                 else -> null
             }
         } catch (_: Throwable) {

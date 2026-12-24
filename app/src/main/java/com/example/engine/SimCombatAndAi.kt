@@ -128,17 +128,18 @@ object SimCombatAndAi {
                     continue
                 }
 
-                // Case 2: One fighter is defenseless (0 swords) -> instant generous ring/blade KO
+                // Case 2: One fighter is defenseless (0 swords) -> KO when opposing blade touches body
+                // (Wait for brief disarm recovery if they just lost their final sword so they can react/escape)
                 if (aHasRing && !bHasRing) {
                     val killDist = a.ringRadius + halfLen + b.bodyRadius + 16f
-                    if (distSq <= killDist * killDist) {
+                    if (distSq <= killDist * killDist && b.clashCooldown <= 0f) {
                         eliminatePlayer(sim, victim = b, killer = a)
                     }
                     continue
                 }
                 if (bHasRing && !aHasRing) {
                     val killDist = b.ringRadius + halfLen + a.bodyRadius + 16f
-                    if (distSq <= killDist * killDist) {
+                    if (distSq <= killDist * killDist && a.clashCooldown <= 0f) {
                         eliminatePlayer(sim, victim = a, killer = b)
                     }
                     continue
@@ -187,19 +188,8 @@ object SimCombatAndAi {
                     separateBodies(a, b, dx, dy, distSq, minBody)
                 }
 
-                // Check direct ring-to-body execute when one fighter has a clear sword advantage
-                val aDirectDist = a.ringRadius + halfLen * 0.5f + b.bodyRadius * 0.65f
-                if (a.swordCount >= b.swordCount + 3 && distSq <= aDirectDist * aDirectDist) {
-                    eliminatePlayer(sim, victim = b, killer = a)
-                    continue
-                }
-                val bDirectDist = b.ringRadius + halfLen * 0.5f + a.bodyRadius * 0.65f
-                if (b.swordCount >= a.swordCount + 3 && distSq <= bDirectDist * bDirectDist) {
-                    eliminatePlayer(sim, victim = a, killer = b)
-                    continue
-                }
-
                 // Trigger rapid one-by-one disarming if recovery cooldown is ready
+                // (No instant-kill bypass: armed fighters must always lose all swords before they can be eliminated)
                 if (a.clashCooldown > 0f && b.clashCooldown > 0f) continue
 
                 val dist = hypot(dx, dy).coerceAtLeast(0.001f)
@@ -261,19 +251,22 @@ object SimCombatAndAi {
                     )
                 }
 
-                a.clashCooldown = BladePhysics.computeClashCooldown(a.skillLevel)
-                b.clashCooldown = BladePhysics.computeClashCooldown(b.skillLevel)
+                val aJustDisarmed = disarmA && a.swordCount == 0
+                val bJustDisarmed = disarmB && b.swordCount == 0
+                a.clashCooldown = if (aJustDisarmed) 0.35f else BladePhysics.computeClashCooldown(a.skillLevel)
+                b.clashCooldown = if (bJustDisarmed) 0.35f else BladePhysics.computeClashCooldown(b.skillLevel)
                 a.clashFlashTimer = 0.08f
                 b.clashFlashTimer = 0.08f
                 a.hitFlashTimer = if (disarmA) 0.08f else 0.04f
                 b.hitFlashTimer = if (disarmB) 0.08f else 0.04f
 
-                // Minimal soft clash nudge so players stay locked in combat instead of bouncing apart
-                val kb = 12f
-                a.vx -= nx * kb
-                a.vy -= ny * kb
-                b.vx += nx * kb
-                b.vy += ny * kb
+                // Soft clash nudge (stronger push when losing final sword so player can clearly run away)
+                val kbA = if (aJustDisarmed) 95f else 18f
+                val kbB = if (bJustDisarmed) 95f else 18f
+                a.vx -= nx * kbA
+                a.vy -= ny * kbA
+                b.vx += nx * kbB
+                b.vy += ny * kbB
 
                 sim.spawnPooledSparks(clashMidX, clashMidY, CLASH_SPARK_COLOR, 4, 150f)
 
@@ -315,10 +308,10 @@ object SimCombatAndAi {
         victim.deathAnimTimer = DEATH_ANIM_DURATION
         victim.aiRespawnTimer = if (victim.isLocal && sim.isDemo) DEMO_RESPAWN_DELAY else BOT_RESPAWN_DELAY
 
-        // Drop a crisp burst of pooled coins (2 coins each) and base swords on the ground
-        val coinBurstTotal = victim.coins.coerceAtLeast(10)
+        // Drop pooled coins (2 coins each) based on victim's actual coins with a small bounty floor
+        val coinBurstTotal = victim.coins.coerceIn(2, 40)
         val perCoin = 2
-        val dropCoins = (coinBurstTotal / perCoin).coerceIn(3, 12)
+        val dropCoins = (coinBurstTotal / perCoin).coerceIn(1, 12)
         victim.coins = 0
 
         for (k in 0 until dropCoins) {
@@ -364,7 +357,7 @@ object SimCombatAndAi {
 
             val tauntText = killer.deathMessage.ifBlank { PlayerProfile.DEFAULT_DEATH_MESSAGE }
             killer.tauntBubbleText = tauntText
-            killer.tauntBubbleTimer = 2.8f
+            killer.tauntBubbleTimer = if (victim.isLocal) 3.8f else 3.2f
 
             if (killer.isLocal && !sim.isDemo) {
                 val isFirstBlood = !sim.firstBloodClaimed
@@ -410,6 +403,7 @@ object SimCombatAndAi {
         }
 
         if (victim.isLocal && !sim.isDemo && !sim.matchEnded) {
+            sim.lastKillerId = killer?.id
             sim.pendingEvents.sounds.add("playerDeath")
             sim.pendingEvents.killerSpotlight = KillerSpotlight(
                 key = sim.nextEventSeq++,

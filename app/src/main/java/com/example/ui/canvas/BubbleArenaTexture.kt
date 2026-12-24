@@ -28,11 +28,24 @@ object BubbleArenaTexture {
     fun getMarbleShader(context: Context, pattern: String): BitmapShader {
         val key = if (pattern.endsWith("_marble")) pattern else "purple_marble"
         val bmp = synchronized(cachedBitmaps) {
-            cachedBitmaps[key] ?: BitmapFactory.decodeResource(
-                context.resources,
-                drawableResFor(key)
-            ).also { cachedBitmaps[key] = it }
+            cachedBitmaps[key] ?: decodeCompactMarble(context, drawableResFor(key))
+                .also { cachedBitmaps[key] = it }
         }
         return BitmapShader(bmp, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR)
+    }
+
+    private fun decodeCompactMarble(context: Context, @DrawableRes resId: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(context.resources, resId, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeResource(context.resources, resId, opts)
+            ?: Bitmap.createBitmap(64, 64, Bitmap.Config.RGB_565)
     }
 }

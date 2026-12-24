@@ -188,6 +188,7 @@ class BladeFightGameTest {
         a.orbitPhase = 0f
         a.swordCount = 6
         b.alive = true
+        b.clashCooldown = 0f
         b.swordCount = 0
         b.coins = 40
         BladePhysics.syncPlayerGeometry(a)
@@ -841,6 +842,55 @@ class BladeFightGameTest {
     }
 
     @Test
+    fun magnetPowerUpPullsSwordsAndDeathTracksKillerForTauntCamera() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "MagnetHero",
+            characterId = "crimson_knight",
+            skinId = "royal_gold",
+            colorTheme = "crimson",
+            deathMessage = "GG",
+            skillLevel = 1
+        )
+        val local = sim.findLocalPlayer()!!
+        val bot = sim.players.first { !it.isLocal }
+        sim.players.forEach {
+            if (it.id != local.id) {
+                it.alive = false
+                it.aiRespawnTimer = 99f
+            }
+        }
+        sim.pickups.forEach { it.active = false }
+        local.x = 0f
+        local.y = 0f
+        val startSwords = local.swordCount
+
+        val farSwordX = local.bodyRadius + 130f
+        val sw = sim.spawnPooledPickup(
+            kind = PooledPickup.KIND_SWORD,
+            startX = farSwordX,
+            startY = 0f,
+            targetX = farSwordX,
+            targetY = 0f,
+            value = 1
+        )
+        assertNotNull(sw)
+        assertTrue(sim.activatePowerUp("magnet"))
+        repeat(60) { sim.step(1f / 60f) }
+        assertFalse("Magnet power-up should pull and collect nearby sword", sw.active)
+        assertTrue(local.swordCount >= startSwords + 1)
+
+        // Verify killer spotlight & lastKillerId tracking when local player is eliminated
+        bot.alive = true
+        bot.deathMessage = "Too slow!"
+        SimCombatAndAi.eliminatePlayer(sim, victim = local, killer = bot)
+        assertEquals(bot.id, sim.lastKillerId)
+        assertEquals("Too slow!", bot.tauntBubbleText)
+        assertTrue("Killer taunt bubble must stay visible > 3s for post-death view", bot.tauntBubbleTimer >= 3.5f)
+        assertEquals("Too slow!", sim.pendingEvents.killerSpotlight?.deathMessage)
+    }
+
+    @Test
     fun rawAudioResourcesArePresentAndDistinct() {
         val rawIds = listOf(
             R.raw.bgm_arcade_groove,
@@ -853,5 +903,38 @@ class BladeFightGameTest {
         )
         assertTrue(rawIds.all { it != 0 })
         assertEquals(7, rawIds.toSet().size)
+    }
+
+    @Test
+    fun nitroIsFiniteWithExhaustionAndRechargeHysteresis() {
+        val sim = LocalSimulation(isDemo = false, mapId = "default_arena", maxBots = 4)
+        sim.startNewMatch(
+            playerName = "Turbo",
+            characterId = "crimson_knight",
+            skinId = "molten_edge",
+            colorTheme = "crimson"
+        )
+        val local = sim.findLocalPlayer()!!
+        local.spawnProtectTimer = 0f
+        sim.inputDirX = 1f
+        sim.inputDirY = 0f
+        sim.inputBoosting = true
+
+        // Hold boost continuously for 4 seconds: nitro should drain to 0 and lock until recharged >= BOOST_REARM_THRESHOLD
+        var sawExhausted = false
+        var sputteredWhileUnderThreshold = false
+        repeat(80) {
+            sim.step(0.05f)
+            if (local.boostExhausted) sawExhausted = true
+            if (local.boostExhausted && local.boosting && local.boostEnergy < BladePhysics.BOOST_REARM_THRESHOLD) {
+                sputteredWhileUnderThreshold = true
+            }
+        }
+        assertTrue("Continuous Nitro boost must exhaust within 4 seconds", sawExhausted)
+        assertFalse("Nitro must stay off while recharging below threshold", sputteredWhileUnderThreshold)
+
+        // Continue holding/recharging until energy reaches BOOST_REARM_THRESHOLD
+        repeat(50) { sim.step(0.05f) }
+        assertTrue("Nitro should recover above rearm threshold after cooldown", !local.boostExhausted || local.boostEnergy >= BladePhysics.BOOST_REARM_THRESHOLD)
     }
 }

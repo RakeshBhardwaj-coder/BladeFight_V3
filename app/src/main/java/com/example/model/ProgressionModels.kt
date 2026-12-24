@@ -244,7 +244,7 @@ object ProgressionSystem {
     }
 
     fun nextRewardedCoinAmount(watchCount: Int): Int {
-        return (watchCount.coerceAtLeast(0) + 1) * 250
+        return ((watchCount.coerceAtLeast(0) + 1) * 250).coerceAtMost(750)
     }
 
     fun swordUpgradeCost(currentLevel: Int): Int {

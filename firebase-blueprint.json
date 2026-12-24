@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Shared multiplayer room keyed by uppercase room code for real-time BladeFight matches.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Uppercase alphanumeric room code matching the document ID (4-12 chars)."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room creator."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display tag of the room host."
+        },
+        "mapId": {
+          "type": "string",
+          "description": "Selected arena map ID."
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum allowed players in this room (1-4)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current count of joined players matching memberUids size (0-4)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 4) of Firebase Auth UIDs currently in the room."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether this room appears in the public Lobby list."
+        },
+        "friendsOnly": {
+          "type": "boolean",
+          "description": "When true, no bots spawn in this room (friends only)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "active", "finished"],
+          "description": "Current lifecycle phase of the room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest room change (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "hostName",
+        "mapId",
+        "maxPlayers",
+        "playerCount",
+        "memberUids",
+        "isPublic",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayerState": {
+      "title": "RoomPlayerState",
+      "description": "Live per-player arena state synchronized between all accounts inside the same room code.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player owning this state document."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Denormalized uppercase room code matching parent room ID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Player fighter tag."
+        },
+        "characterId": {
+          "type": "string",
+          "description": "Selected character skin ID."
+        },
+        "skinId": {
+          "type": "string",
+          "description": "Selected sword skin ID."
+        },
+        "colorTheme": {
+          "type": "string",
+          "description": "Selected color theme ID."
+        },
+        "deathMessage": {
+          "type": "string",
+          "description": "Equipped taunt message."
+        },
+        "botFaceIndex": {
+          "type": "integer",
+          "description": "Avatar face index (-1 to 64)."
+        },
+        "customFaceEnabled": {
+          "type": "boolean",
+          "description": "Whether the player uses a customized face asset."
+        },
+        "faceIndex": {
+          "type": "integer",
+          "description": "Selected face sheet index (0-64)."
+        },
+        "eyeIndex": {
+          "type": "integer",
+          "description": "Selected eye sheet index (0-64)."
+        },
+        "mouthIndex": {
+          "type": "integer",
+          "description": "Selected mouth sheet index (0-64)."
+        },
+        "eyeScale": {
+          "type": "number",
+          "description": "Eye scale multiplier."
+        },
+        "eyeY": {
+          "type": "number",
+          "description": "Eye vertical offset."
+        },
+        "mouthScale": {
+          "type": "number",
+          "description": "Mouth scale multiplier."
+        },
+        "mouthY": {
+          "type": "number",
+          "description": "Mouth vertical offset."
+        },
+        "faceTint": {
+          "type": "string",
+          "description": "Selected face tint ID."
+        },
+        "x": {
+          "type": "number",
+          "description": "World X position."
+        },
+        "y": {
+          "type": "number",
+          "description": "World Y position."
+        },
+        "vx": {
+          "type": "number",
+          "description": "Velocity X."
+        },
+        "vy": {
+          "type": "number",
+          "description": "Velocity Y."
+        },
+        "aimAngle": {
+          "type": "number",
+          "description": "Facing angle in radians."
+        },
+        "swordCount": {
+          "type": "integer",
+          "description": "Current orbiting blade count."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Current match score."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Current match elimination count."
+        },
+        "alive": {
+          "type": "boolean",
+          "description": "Whether the fighter is currently alive."
+        },
+        "boosting": {
+          "type": "boolean",
+          "description": "Whether Nitro boost is active."
+        },
+        "dashing": {
+          "type": "boolean",
+          "description": "Whether dash lunge is active."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest state snapshot (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "roomCode",
+        "name",
+        "characterId",
+        "skinId",
+        "colorTheme",
+        "deathMessage",
+        "botFaceIndex",
+        "x",
+        "y",
+        "vx",
+        "vy",
+        "aimAngle",
+        "swordCount",
+        "score",
+        "kills",
+        "alive",
+        "boosting",
+        "dashing",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/OnlineRoom" },
+      "description": "Active multiplayer rooms keyed by normalized uppercase room code."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayerState" },
+      "description": "Real-time position and combat state document owned by each participant UID."
+    }
+  }
+}

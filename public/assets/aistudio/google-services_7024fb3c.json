@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "181727324504",
+    "project_id": "playbladefight",
+    "storage_bucket": "playbladefight.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:181727324504:android:75f72e15542e92ba625d2d",
+        "android_client_info": {
+          "package_name": "dabhra.gamezone.bladefight"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "181727324504-j2o95bki5h999hvbjh8coaj29nj8bfol.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBB-qqu-HJYMFhY3rl9wYazlpk69S-EaoU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "181727324504-j2o95bki5h999hvbjh8coaj29nj8bfol.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

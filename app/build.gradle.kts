@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "dabhra.gamezone.BladeFight"
+    applicationId = "dabhra.gamezone.bladefight"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -108,11 +108,12 @@ dependencies {
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
+  // Online multiplayer runs directly on the Render Colyseus v0.18 server; Firestore unused:
   // implementation(libs.firebase.firestore)
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:
+  implementation(libs.firebase.analytics)
   implementation(libs.firebase.auth)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

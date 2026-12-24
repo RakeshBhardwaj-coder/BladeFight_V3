@@ -2,6 +2,8 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import android.view.View
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,7 +49,9 @@ data class AdStatusUiState(
     val arenaRewardedReady: Boolean = false,
     val arenaRewardedLoading: Boolean = false,
     val respawnAdReady: Boolean = false,
-    val respawnAdLoading: Boolean = false
+    val respawnAdLoading: Boolean = false,
+    val postMatchAdReady: Boolean = false,
+    val postMatchAdLoading: Boolean = false
 )
 
 private enum class RewardedSlot {
@@ -65,6 +69,7 @@ class AdMobManager(private val appContext: Context) {
         const val SWORD_REWARDED_ID = "ca-app-pub-4868529078599636/3293600790"
         const val ARENA_REWARDED_ID = "ca-app-pub-4868529078599636/4163508534"
         const val RESPAWN_AD_UNIT_ID = "ca-app-pub-4868529078599636/2661218003"
+        const val POST_MATCH_INTERSTITIAL_ID = "ca-app-pub-4868529078599636/6542396887"
         const val REWARD_COINS_AMOUNT = 250
         private const val MIN_AD_COOLDOWN_MS = 5_000L
 
@@ -93,9 +98,23 @@ class AdMobManager(private val appContext: Context) {
     private val loadingSlots = mutableSetOf<RewardedSlot>()
     private var respawnInterstitialAd: InterstitialAd? = null
     private var respawnInterstitialLoading = false
+    private var postMatchInterstitialAd: InterstitialAd? = null
+    private var postMatchInterstitialLoading = false
     private var initStarted = false
     @Volatile private var isShowingAd = false
     @Volatile private var lastAdDismissedAtMs = 0L
+
+    fun isInternetConnected(): Boolean {
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun initialize() {
         if (initStarted) return
@@ -132,7 +151,7 @@ class AdMobManager(private val appContext: Context) {
     }
 
     fun loadRespawnAd() {
-        if (isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || respawnInterstitialAd != null) {
+        if (!isInternetConnected() || isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || postMatchInterstitialLoading || respawnInterstitialAd != null) {
             return
         }
         respawnInterstitialLoading = true
@@ -163,6 +182,38 @@ class AdMobManager(private val appContext: Context) {
         }
     }
 
+    fun loadPostMatchInterstitialAd() {
+        if (!isInternetConnected() || isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || postMatchInterstitialLoading || postMatchInterstitialAd != null) {
+            return
+        }
+        postMatchInterstitialLoading = true
+        _state.value = _state.value.copy(postMatchAdReady = false, postMatchAdLoading = true)
+        try {
+            InterstitialAd.load(
+                appContext,
+                POST_MATCH_INTERSTITIAL_ID,
+                buildFamilyAdRequest(),
+                object : InterstitialAdLoadCallback() {
+                    override fun onAdLoaded(ad: InterstitialAd) {
+                        postMatchInterstitialAd = ad
+                        postMatchInterstitialLoading = false
+                        _state.value = _state.value.copy(postMatchAdReady = true, postMatchAdLoading = false)
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        postMatchInterstitialAd = null
+                        postMatchInterstitialLoading = false
+                        _state.value = _state.value.copy(postMatchAdReady = false, postMatchAdLoading = false)
+                        Log.d(TAG, "POST_MATCH interstitial failed to load: ${error.message}")
+                    }
+                }
+            )
+        } catch (_: Throwable) {
+            postMatchInterstitialLoading = false
+            _state.value = _state.value.copy(postMatchAdReady = false, postMatchAdLoading = false)
+        }
+    }
+
     private fun updateSlotState(slot: RewardedSlot, ready: Boolean, loading: Boolean) {
         val cur = _state.value
         _state.value = when (slot) {
@@ -184,8 +235,8 @@ class AdMobManager(private val appContext: Context) {
     }
 
     private fun loadRewardedSlot(slot: RewardedSlot, adUnitId: String) {
-        // Strictly limit to one ad request in flight at a time and never load while an ad is showing
-        if (isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || rewardedAds[slot] != null) return
+        // Strictly limit to one ad request in flight at a time and never load while offline or showing an ad
+        if (!isInternetConnected() || isShowingAd || loadingSlots.isNotEmpty() || respawnInterstitialLoading || postMatchInterstitialLoading || rewardedAds[slot] != null) return
         loadingSlots.add(slot)
         updateSlotState(slot, ready = false, loading = true)
         try {
@@ -218,6 +269,7 @@ class AdMobManager(private val appContext: Context) {
         activity: Activity?,
         onBeforeShow: () -> Unit = {},
         onAfterDismiss: () -> Unit = {},
+        onDismissedWithoutReward: () -> Unit = {},
         onUserEarnedCoins: (Int) -> Unit,
         onAdNotReady: () -> Unit,
         onBlocked: (String) -> Unit = {}
@@ -228,6 +280,7 @@ class AdMobManager(private val appContext: Context) {
             activity = activity,
             onBeforeShow = onBeforeShow,
             onAfterDismiss = onAfterDismiss,
+            onDismissedWithoutReward = onDismissedWithoutReward,
             onRewardEarned = { rawAmount ->
                 val amount = if (rawAmount > 0) rawAmount else REWARD_COINS_AMOUNT
                 onUserEarnedCoins(amount)
@@ -284,6 +337,10 @@ class AdMobManager(private val appContext: Context) {
         onAdNotReady: () -> Unit = {},
         onBlocked: (String) -> Unit = {}
     ) {
+        if (!isInternetConnected()) {
+            onBlocked("Please connect to internet")
+            return
+        }
         if (isShowingAd) {
             onBlocked("An ad is already playing.")
             return
@@ -333,16 +390,81 @@ class AdMobManager(private val appContext: Context) {
         }
     }
 
+    fun showPostMatchInterstitialAd(
+        activity: Activity?,
+        onBeforeShow: () -> Unit = {},
+        onAfterDismiss: () -> Unit = {},
+        onAdNotReady: () -> Unit = {},
+        onBlocked: (String) -> Unit = {}
+    ) {
+        if (!isInternetConnected()) {
+            onBlocked("Please connect to internet")
+            return
+        }
+        if (isShowingAd) {
+            onBlocked("An ad is already playing.")
+            return
+        }
+        val waitSec = remainingCooldownSeconds()
+        if (waitSec > 0) {
+            onBlocked("Please wait ${waitSec}s before the next ad.")
+            return
+        }
+
+        val interstitial = postMatchInterstitialAd
+        if (activity == null || interstitial == null) {
+            loadPostMatchInterstitialAd()
+            onAdNotReady()
+            return
+        }
+
+        postMatchInterstitialAd = null
+        _state.value = _state.value.copy(postMatchAdReady = false, postMatchAdLoading = false)
+        setAdShowing(true)
+        onBeforeShow()
+
+        interstitial.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
+                onAfterDismiss()
+                loadPostMatchInterstitialAd()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                lastAdDismissedAtMs = System.currentTimeMillis()
+                setAdShowing(false)
+                onAdNotReady()
+                onAfterDismiss()
+                loadPostMatchInterstitialAd()
+            }
+        }
+
+        try {
+            interstitial.show(activity)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to show post-match interstitial ad: ${t.message}")
+            setAdShowing(false)
+            onAdNotReady()
+            onAfterDismiss()
+        }
+    }
+
     private fun showRewardedSlot(
         slot: RewardedSlot,
         adUnitId: String,
         activity: Activity?,
         onBeforeShow: () -> Unit,
         onAfterDismiss: () -> Unit,
+        onDismissedWithoutReward: () -> Unit = {},
         onRewardEarned: (Int) -> Unit,
         onAdNotReady: () -> Unit,
         onBlocked: (String) -> Unit
     ) {
+        if (!isInternetConnected()) {
+            onBlocked("Please connect to internet")
+            return
+        }
         // Strictly enforce one ad at a time (no overlapping or stacked ads)
         if (isShowingAd) {
             onBlocked("An ad is already playing.")
@@ -365,12 +487,16 @@ class AdMobManager(private val appContext: Context) {
         updateSlotState(slot, ready = false, loading = false)
         setAdShowing(true)
         onBeforeShow()
+        var earnedReward = false
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
                 lastAdDismissedAtMs = System.currentTimeMillis()
                 setAdShowing(false)
                 onAfterDismiss()
+                if (!earnedReward) {
+                    onDismissedWithoutReward()
+                }
                 loadRewardedSlot(slot, adUnitId)
             }
 
@@ -384,6 +510,7 @@ class AdMobManager(private val appContext: Context) {
 
         try {
             ad.show(activity) { rewardItem ->
+                earnedReward = true
                 onRewardEarned(rewardItem.amount)
             }
         } catch (t: Throwable) {

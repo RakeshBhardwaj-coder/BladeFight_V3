@@ -5,7 +5,12 @@ import android.graphics.*
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.model.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -14,7 +19,11 @@ class SpriteAtlasManager(private val context: Context) {
     private val swordCache = ConcurrentHashMap<String, Bitmap>()
     private val arenaPatternCache = ConcurrentHashMap<String, Bitmap>()
     private val assetImageCache = ConcurrentHashMap<String, Bitmap>()
+    @Volatile
     private var defaultSmileyBitmap: Bitmap? = null
+    private val warmUpStarted = AtomicBoolean(false)
+    private val pendingFaceJobs = ConcurrentHashMap.newKeySet<String>()
+    private val warmUpScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val faceSheet by lazy {
         SvgSheetRenderer.loadSvgSheet(
@@ -45,6 +54,28 @@ class SpriteAtlasManager(private val context: Context) {
     private val eyeCellsCache = ConcurrentHashMap<Int, Bitmap>()
     private val mouthCellsCache = ConcurrentHashMap<Int, Bitmap>()
     private val composedFaceCache = ConcurrentHashMap<String, Bitmap>()
+
+    fun warmUpAsync(customFace: CustomFaceConfig, skinId: String) {
+        if (!warmUpStarted.compareAndSet(false, true)) return
+        warmUpScope.launch {
+            try {
+                getDefaultSmileyBitmap()
+                getSwordBitmap(skinId)
+                // Parse SVG sheets off the main thread
+                faceSheet.count
+                eyeSheet.count
+                mouthSheet.count
+                if (customFace.enabled) {
+                    getCustomFaceBitmap(customFace, 256)
+                    getCustomFaceBitmap(customFace, 180)
+                }
+                for (botIdx in 0 until 12) {
+                    getBotFaceBitmap(botIdx)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     fun getFaceCellBitmap(index: Int): Bitmap {
         FaceCustomizerCatalog.getExclusiveFace(index)?.let { ex ->
@@ -78,24 +109,50 @@ class SpriteAtlasManager(private val context: Context) {
         return bmp
     }
 
+    private fun faceCacheKey(cfg: CustomFaceConfig, size: Int): String =
+        "${cfg.faceIndex}_${cfg.eyeIndex}_${cfg.mouthIndex}_${cfg.faceTint}_${(cfg.eyeScale * 100).roundToInt()}_${(cfg.eyeY * 100).roundToInt()}_${(cfg.mouthScale * 100).roundToInt()}_${(cfg.mouthY * 100).roundToInt()}_$size"
+
     fun getCustomFaceBitmap(cfg: CustomFaceConfig, size: Int = 256): Bitmap {
         if (!cfg.enabled) return getDefaultSmileyBitmap()
-        val key = "${cfg.faceIndex}_${cfg.eyeIndex}_${cfg.mouthIndex}_${cfg.faceTint}_${(cfg.eyeScale * 100).roundToInt()}_${(cfg.eyeY * 100).roundToInt()}_${(cfg.mouthScale * 100).roundToInt()}_${(cfg.mouthY * 100).roundToInt()}_$size"
+        val key = faceCacheKey(cfg, size)
         return composedFaceCache.getOrPut(key) {
             composeCustomFaceBitmap(cfg, size)
         }
     }
 
+    fun getCustomFaceOrFallback(cfg: CustomFaceConfig, size: Int = 256): Bitmap {
+        if (!cfg.enabled) return getDefaultSmileyBitmap()
+        val key = faceCacheKey(cfg, size)
+        composedFaceCache[key]?.let { return it }
+        if (pendingFaceJobs.add(key)) {
+            warmUpScope.launch {
+                try {
+                    composedFaceCache.getOrPut(key) { composeCustomFaceBitmap(cfg, size) }
+                } catch (_: Throwable) {
+                } finally {
+                    pendingFaceJobs.remove(key)
+                }
+            }
+        }
+        return getDefaultSmileyBitmap()
+    }
+
+    private fun botFaceConfig(faceIndex: Int): CustomFaceConfig = CustomFaceConfig(
+        enabled = true,
+        faceIndex = faceIndex % FaceCustomizerCatalog.FACE_SHEET_SPEC.count,
+        eyeIndex = (faceIndex * 3 + 7) % FaceCustomizerCatalog.EYE_SHEET_SPEC.count,
+        mouthIndex = (faceIndex * 5 + 2) % FaceCustomizerCatalog.MOUTH_SHEET_SPEC.count,
+        faceTint = FaceCustomizerCatalog.FACE_TINT_OPTIONS[(faceIndex % FaceCustomizerCatalog.FACE_TINT_OPTIONS.size)].id
+    )
+
     fun getBotFaceBitmap(faceIndex: Int): Bitmap {
         if (faceIndex < 0) return getDefaultSmileyBitmap()
-        val cfg = CustomFaceConfig(
-            enabled = true,
-            faceIndex = faceIndex % FaceCustomizerCatalog.FACE_SHEET_SPEC.count,
-            eyeIndex = (faceIndex * 3 + 7) % FaceCustomizerCatalog.EYE_SHEET_SPEC.count,
-            mouthIndex = (faceIndex * 5 + 2) % FaceCustomizerCatalog.MOUTH_SHEET_SPEC.count,
-            faceTint = FaceCustomizerCatalog.FACE_TINT_OPTIONS[(faceIndex % FaceCustomizerCatalog.FACE_TINT_OPTIONS.size)].id
-        )
-        return getCustomFaceBitmap(cfg, 192)
+        return getCustomFaceBitmap(botFaceConfig(faceIndex), 192)
+    }
+
+    fun getBotFaceOrFallback(faceIndex: Int): Bitmap {
+        if (faceIndex < 0) return getDefaultSmileyBitmap()
+        return getCustomFaceOrFallback(botFaceConfig(faceIndex), 192)
     }
 
     private fun composeCustomFaceBitmap(cfg: CustomFaceConfig, size: Int): Bitmap {

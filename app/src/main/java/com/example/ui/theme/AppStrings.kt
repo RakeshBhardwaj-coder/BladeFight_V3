@@ -112,7 +112,19 @@ data class AppStrings(
     val signingIn: String = "Signing in...",
     val signOut: String = "Sign Out",
     val currentlyGuest: String = "Currently in Guest Mode",
-    val close: String = "Close"
+    val close: String = "Close",
+    // Email & Password Auth
+    val emailAddress: String = "Email",
+    val passwordLabel: String = "Password",
+    val signInTab: String = "Sign In",
+    val createAccountTab: String = "Create Account",
+    val signInWithEmail: String = "Sign in with Email",
+    val createAccountAction: String = "Create Account",
+    val forgotPassword: String = "Forgot password?",
+    val orDivider: String = "OR",
+    val emailAccountBadge: String = "EMAIL ACCOUNT",
+    val emailSignedInSub: String = "Signed in with Email",
+    val accountSecuredSub: String = "Sign in with Email or Google to save progress"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { AppStrings() }

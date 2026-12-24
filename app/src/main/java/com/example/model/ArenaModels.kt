@@ -29,6 +29,7 @@ data class SimPlayer(
     var skinId: String = "molten_edge",
     var colorTheme: String = "crimson",
     var botFaceIndex: Int = -1,
+    var customFace: CustomFaceConfig? = null,
     var deathMessage: String = "Better luck next time!",
     // Spatial state
     var x: Float = 0f,
@@ -57,13 +58,17 @@ data class SimPlayer(
     var deathAnimTimer: Float = 0f,
     var spawnProtectTimer: Float = 0f,
     var shieldMaxDuration: Float = 3.0f,
-    // Boost / Dash (optional smooth speed burst)
+    // Boost / Dash (finite nitro energy with recharge cooldown when exhausted)
     var boostEnergy: Float = 100f,
     var boosting: Boolean = false,
+    var boostExhausted: Boolean = false,
     var dashTimer: Float = 0f,
     var dashCooldown: Float = 0f,
     var dashDirX: Float = 1f,
     var dashDirY: Float = 0f,
+    var driftIntensity: Float = 0f,
+    var driftSign: Float = 1f,
+    var nitroPulse: Float = 0f,
     // Score / Economy / Progression (purely sword count + coins, zero stat levels)
     var kills: Int = 0,
     var score: Int = 0,
@@ -74,6 +79,9 @@ data class SimPlayer(
     var streakKills: Int = 0,
     var streakTimer: Float = 0f,
     var isKing: Boolean = false,
+    var isHost: Boolean = false,
+    var hp: Int = 100,
+    var maxHp: Int = 100,
     var tauntBubbleText: String = "",
     var tauntBubbleTimer: Float = 0f,
     // AI steering state
@@ -151,14 +159,42 @@ data class LiveLeaderEntry(
     val swords: Int,
     val score: Int,
     val isLocal: Boolean,
-    val isKing: Boolean
+    val isKing: Boolean,
+    val isRemotePeer: Boolean = false,
+    val isFriend: Boolean = false,
+    val kills: Int = 0,
+    val alive: Boolean = true
+)
+
+data class SyncedPlayerDetail(
+    val id: String,
+    val name: String,
+    val isLocal: Boolean,
+    val isRemotePeer: Boolean,
+    val isFriend: Boolean,
+    val isKing: Boolean,
+    val isHost: Boolean,
+    val alive: Boolean,
+    val swords: Int,
+    val score: Int,
+    val kills: Int,
+    val coins: Int,
+    val hp: Int,
+    val maxHp: Int,
+    val level: Int,
+    val distance: Int,
+    val characterId: String,
+    val skinId: String,
+    val colorTheme: String
 )
 
 data class MinimapDot(
     val x: Float,
     val y: Float,
-    val kind: String, // "friend", "danger", "prey"
-    val isKing: Boolean = false
+    val kind: String, // "friend", "danger", "prey", "pickup"
+    val isKing: Boolean = false,
+    val isRemotePeer: Boolean = false,
+    val name: String = ""
 )
 
 data class MinimapSnapshot(
@@ -183,6 +219,7 @@ data class HudSnapshot(
     val bladeSkin: SwordSkinDef = GameCatalog.SWORD_SKINS.first(),
     val boostEnergy: Int = 100,
     val boosting: Boolean = false,
+    val boostExhausted: Boolean = false,
     val dashCooldown: Float = 0f,
     val dashMaxCooldown: Float = 1.2f,
     val isDashing: Boolean = false,
@@ -209,8 +246,11 @@ data class HudSnapshot(
     val minimap: MinimapSnapshot = MinimapSnapshot(),
     val roomCode: String? = null,
     val btPeerName: String? = null,
+    val btCoopAllies: Boolean = false,
     val friendsOnly: Boolean = false,
-    val roomMaxPlayers: Int = 4
+    val roomMaxPlayers: Int = 4,
+    val roomJoinedCount: Int = 1,
+    val onlinePlayers: List<SyncedPlayerDetail> = emptyList()
 )
 
 data class ActiveHookBanner(

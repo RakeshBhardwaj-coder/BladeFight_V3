@@ -1,24 +1,15 @@
 package com.example.auth
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -26,165 +17,191 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-tailrec fun Context?.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+private fun ensureFirebaseInitialized(context: Context) {
+    try {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+    } catch (t: Throwable) {
+        Log.w("Auth", "FirebaseApp init check: ${t.message}")
+    }
 }
 
-private fun resolveWebClientId(context: Context): String {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    return if (resId != 0) context.getString(resId) else ""
+private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
+private fun mapEmailFirebaseException(e: FirebaseAuthException): String {
+    return when (e.errorCode) {
+        "ERROR_INVALID_EMAIL" -> "Enter a valid email address."
+        "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" -> "Incorrect email or password."
+        "ERROR_USER_NOT_FOUND" -> "No account found for this email. Switch to Create Account."
+        "ERROR_EMAIL_ALREADY_IN_USE" -> "Email already registered. Switch to Sign In."
+        "ERROR_WEAK_PASSWORD" -> "Password must be at least 6 characters."
+        "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a moment and try again."
+        "ERROR_OPERATION_NOT_ALLOWED" ->
+            "Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication > Sign-in method."
+        "ERROR_NETWORK_REQUEST_FAILED" -> "Please connect to internet"
+        else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Email sign-in failed (${e.errorCode})"
+    }
 }
 
 /**
- * Silent startup sign-in using GetGoogleIdOption (authorized accounts only).
- * Falls back cleanly to guest mode if no authorized credential is available.
+ * Email + Password sign-in using Firebase Authentication.
  */
-fun attemptAutoSignIn(
+fun signInWithEmail(
     context: Context,
-    credentialManager: CredentialManager,
+    email: String,
+    password: String,
     scope: CoroutineScope,
     onAuthSuccess: (FirebaseUser) -> Unit,
-    onUnauthenticated: () -> Unit
+    onAuthError: (String) -> Unit
 ) {
-    val existing = Firebase.auth.currentUser
-    if (existing != null) {
-        onAuthSuccess(existing)
+    ensureFirebaseInitialized(context)
+    val cleanEmail = email.trim()
+    if (!EMAIL_REGEX.matches(cleanEmail)) {
+        onAuthError("Enter a valid email address.")
         return
     }
-    val activity = context.findActivity() ?: run {
-        onUnauthenticated()
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
         return
     }
-    val serverClientId = resolveWebClientId(context)
-    if (serverClientId.isBlank()) {
-        Log.w("Auth", "default_web_client_id missing; skipping auto sign-in.")
-        onUnauthenticated()
+    if (!isInternetConnected(context)) {
+        onAuthError("Please connect to internet")
         return
     }
     scope.launch {
         try {
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(true)
-                .setServerClientId(serverClientId)
-                .setAutoSelectEnabled(true)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
-            val result = credentialManager.getCredential(activity, request)
-            val credential = result.credential
-            if (credential is CustomCredential &&
-                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
-                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                val authResult = Firebase.auth.signInWithCredential(authCredential).await()
-                val user = authResult.user
-                if (user != null) {
-                    onAuthSuccess(user)
-                } else {
-                    onUnauthenticated()
-                }
+            val result = Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            val user = result.user
+            if (user != null) {
+                onAuthSuccess(user)
             } else {
-                onUnauthenticated()
+                onAuthError("Sign-in did not return an account.")
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: NoCredentialException) {
-            Log.i("Auth", "No authorized Google account found for silent sign-in.")
-            onUnauthenticated()
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Silent Google sign-in cancelled.", e)
-            onUnauthenticated()
-        } catch (e: GetCredentialException) {
-            Log.w("Auth", "Silent Google sign-in unavailable: ${e.type}", e)
-            onUnauthenticated()
+        } catch (e: FirebaseAuthException) {
+            Log.w("Auth", "Email sign-in failed (${e.errorCode}): ${e.message}")
+            onAuthError(mapEmailFirebaseException(e))
         } catch (e: Exception) {
-            Log.e("Auth", "Unexpected error during silent Google sign-in.", e)
-            onUnauthenticated()
+            Log.e("Auth", "Email sign-in error", e)
+            val msg = e.localizedMessage.orEmpty()
+            onAuthError(if (msg.contains("network", ignoreCase = true)) "Please connect to internet" else msg.ifBlank { "Sign-in failed" })
         }
     }
 }
 
 /**
- * Interactive Google Sign-In using GetSignInWithGoogleOption.
+ * Email + Password account creation using Firebase Authentication.
  */
-fun signInWithGoogle(
+fun signUpWithEmail(
     context: Context,
-    credentialManager: CredentialManager,
+    email: String,
+    password: String,
+    displayName: String,
     scope: CoroutineScope,
     onAuthSuccess: (FirebaseUser) -> Unit,
-    onAuthError: (String) -> Unit,
-    onAuthCancelled: () -> Unit
+    onAuthError: (String) -> Unit
 ) {
-    val activity = context.findActivity() ?: run {
-        onAuthError("Unable to open sign-in dialog right now.")
+    ensureFirebaseInitialized(context)
+    val cleanEmail = email.trim()
+    val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@").take(16) }
+    if (!EMAIL_REGEX.matches(cleanEmail)) {
+        onAuthError("Enter a valid email address.")
         return
     }
-    val serverClientId = resolveWebClientId(context)
-    if (serverClientId.isBlank()) {
-        onAuthError("Google Sign-In is not configured for this build.")
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
+        return
+    }
+    if (!isInternetConnected(context)) {
+        onAuthError("Please connect to internet")
         return
     }
     scope.launch {
         try {
-            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(signInOption)
-                .build()
-            val result = credentialManager.getCredential(activity, request)
-            val credential = result.credential
-            if (credential is CustomCredential &&
-                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
-                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                val authResult = Firebase.auth.signInWithCredential(authCredential).await()
-                val user = authResult.user
-                if (user != null) {
-                    onAuthSuccess(user)
-                } else {
-                    onAuthError("Google Sign-In did not return an account.")
+            val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val user = result.user
+            if (user != null) {
+                if (cleanName.isNotBlank()) {
+                    try {
+                        user.updateProfile(userProfileChangeRequest { this.displayName = cleanName }).await()
+                    } catch (_: Throwable) {
+                    }
                 }
+                onAuthSuccess(user)
             } else {
-                onAuthError("Unexpected credential type received.")
+                onAuthError("Account creation failed.")
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google sign-in cancelled by user.", e)
-            onAuthCancelled()
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google accounts available on device.", e)
-            onAuthError("No Google account found on this device.")
-        } catch (e: GetCredentialException) {
-            Log.w("Auth", "Google sign-in failed: ${e.type} - ${e.message}", e)
-            onAuthError("Google Sign-In failed. Please try again.")
+        } catch (e: FirebaseAuthException) {
+            Log.w("Auth", "Email sign-up failed (${e.errorCode}): ${e.message}")
+            onAuthError(mapEmailFirebaseException(e))
         } catch (e: Exception) {
-            Log.e("Auth", "Firebase Google auth error.", e)
-            onAuthError("Could not complete Google Sign-In. Please try again.")
+            Log.e("Auth", "Email sign-up error", e)
+            val msg = e.localizedMessage.orEmpty()
+            onAuthError(if (msg.contains("network", ignoreCase = true)) "Please connect to internet" else msg.ifBlank { "Registration failed" })
         }
     }
 }
 
 /**
- * Signs out of both Credential Manager and Firebase Auth without being interrupted by cancellation.
+ * Sends a Firebase password reset email.
  */
-fun signOutGoogle(
-    credentialManager: CredentialManager,
+fun sendPasswordResetEmail(
+    context: Context,
+    email: String,
+    scope: CoroutineScope,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    ensureFirebaseInitialized(context)
+    val cleanEmail = email.trim()
+    if (!EMAIL_REGEX.matches(cleanEmail)) {
+        onError("Enter your email address first to reset your password.")
+        return
+    }
+    if (!isInternetConnected(context)) {
+        onError("Please connect to internet")
+        return
+    }
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            onSuccess("Password reset link sent to $cleanEmail")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthException) {
+            onError(mapEmailFirebaseException(e))
+        } catch (e: Exception) {
+            val msg = e.localizedMessage.orEmpty()
+            onError(if (msg.contains("network", ignoreCase = true)) "Please connect to internet" else msg.ifBlank { "Could not send reset email" })
+        }
+    }
+}
+
+
+private fun isInternetConnected(context: Context): Boolean {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Throwable) {
+        false
+    }
+}
+/**
+ * Signs out of Firebase Auth without being interrupted by cancellation.
+ */
+fun signOutAccount(
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit
 ) {
     scope.launch {
         withContext(NonCancellable) {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state.", e)
-            }
             try {
                 Firebase.auth.signOut()
             } catch (e: Exception) {

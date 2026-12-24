@@ -60,8 +60,13 @@ fun MainMenuScreen(
         ProgressionSystem.getDailyStreakStatus(profile).canClaimToday
     }
 
-    val faceBitmap = remember(profile.customFace) {
-        atlas.getCustomFaceBitmap(profile.customFace, 180).asImageBitmap()
+    val faceBitmap by produceState(
+        initialValue = atlas.getDefaultSmileyBitmap().asImageBitmap(),
+        key1 = profile.customFace
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            atlas.getCustomFaceBitmap(profile.customFace, 180).asImageBitmap()
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ArenaBg)) {
@@ -261,10 +266,10 @@ fun MainMenuScreen(
                     }
                 }
 
-                // Bottom row: Workshop (slate-blue + gold trim + cohesive generated icon), Local, Online
+                // Bottom row: Workshop and Local Play (Bluetooth)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ArcadeButton(
                         onClick = {
@@ -304,16 +309,6 @@ fun MainMenuScreen(
                         borderColor = ComicInk,
                         tag = "bluetooth_room_button",
                         onClick = { onOpenModal(ActiveModal.ROOM, "bluetooth") }
-                    )
-                    CompactModePill(
-                        icon = Icons.Rounded.Public,
-                        label = strings.onlineMode,
-                        topColor = CardBgHover,
-                        bottomColor = CardBgBottom,
-                        tint = TealAccent,
-                        borderColor = BevelRimHighlight,
-                        tag = "online_play_button",
-                        onClick = { onOpenModal(ActiveModal.ROOM, "online") }
                     )
                 }
             }

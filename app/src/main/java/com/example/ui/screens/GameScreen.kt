@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,20 +134,6 @@ fun GameScreen(
                         shieldMaxDuration = hud.shieldMaxDuration
                     )
 
-                    if (hud.friendsOnly && hud.aliveCount <= 1 && hud.roomCode != null) {
-                        Text(
-                            text = "Room ${hud.roomCode} · 1/${hud.roomMaxPlayers} Ready",
-                            fontFamily = PoetsenOneFontFamily,
-                            fontSize = 11.5.sp,
-                            color = TealAccent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(WellBg.copy(alpha = 0.90f))
-                                .border(1.5.dp, TealAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
-
                     if (killConfirm != null && deathSummary == null && lastChance == null) {
                         val accent = when (killConfirm.tier) {
                             "legendary", "king" -> GoldPrimary
@@ -194,21 +181,76 @@ fun GameScreen(
                     modifier = Modifier.align(radarAlign)
                 )
 
-                // 4. BOTTOM-CENTER: 4 Circular Power-Up Dock Buttons (Shield, Magnet, Speed, Zoom-Out)
-                BottomPowerUpDock(
-                    chargesMagnet = hud.chargesMagnet,
-                    chargesSpeed = hud.chargesSpeed,
-                    chargesZoom = hud.chargesZoom,
-                    chargesShield = hud.chargesShield,
-                    magnetActive = hud.boostMagnetLeft > 0f,
-                    speedActive = hud.boostSpeedLeft > 0f,
-                    zoomActive = hud.boostZoomLeft > 0f,
-                    shieldActive = hud.boostShieldLeft > 0f,
-                    onActivate = onActivatePowerUp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 2.dp)
-                )
+                // 4. BOTTOM-CENTER: 4 Circular Power-Up Dock Buttons when alive, or Killer Taunt Spotlight during 3s death watch
+                if (hud.alive) {
+                    BottomPowerUpDock(
+                        chargesMagnet = hud.chargesMagnet,
+                        chargesSpeed = hud.chargesSpeed,
+                        chargesZoom = hud.chargesZoom,
+                        chargesShield = hud.chargesShield,
+                        magnetActive = hud.boostMagnetLeft > 0f,
+                        speedActive = hud.boostSpeedLeft > 0f,
+                        zoomActive = hud.boostZoomLeft > 0f,
+                        shieldActive = hud.boostShieldLeft > 0f,
+                        onActivate = onActivatePowerUp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                    )
+                } else if (killerSpotlight != null && lastChance == null && deathSummary == null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
+                            .widthIn(max = 520.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xF0250B16),
+                                        PanelBgMid.copy(alpha = 0.96f),
+                                        Color(0xF0250B16)
+                                    )
+                                )
+                            )
+                            .border(2.2.dp, GoldPrimary, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "💀",
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = "${killerSpotlight.killerName}:",
+                            fontFamily = PoetsenOneFontFamily,
+                            fontSize = 14.sp,
+                            color = RoseDanger,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "\"${killerSpotlight.deathMessage}\"",
+                            fontFamily = AlfaSlabOneFontFamily,
+                            fontSize = 14.sp,
+                            color = GoldPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Bottom-left finite Nitro gauge when boosting or recharging
+                if (hud.alive && (hud.boosting || hud.boostExhausted || hud.boostEnergy < 100) && banner == null) {
+                    NitroFuelBadge(
+                        boostEnergy = hud.boostEnergy,
+                        boosting = hud.boosting,
+                        exhausted = hud.boostExhausted,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 4.dp, bottom = 4.dp)
+                    )
+                }
 
             }
 
